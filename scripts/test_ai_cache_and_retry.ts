@@ -40,7 +40,7 @@ async function testCacheKeyAndSingleGeneration() {
   };
   const key1 = computeAiCacheKey(params);
   const key2 = computeAiCacheKey({ ...params });
-  const keyBumped = computeAiCacheKey({ ...params, promptVersion: 'v2' });
+  const keyBumped = computeAiCacheKey({ ...params, promptVersion: `${EXPLAIN_PROMPT_VERSION}-next` });
   const keyDifferentAyah = computeAiCacheKey({ ...params, startAyah: 2, endAyah: 2 });
 
   assert.equal(key1, key2, 'Identical params must yield identical SHA-256 cache key');
