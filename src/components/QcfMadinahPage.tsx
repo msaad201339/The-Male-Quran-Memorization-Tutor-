@@ -1,0 +1,1214 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
+import type { QcfPageData, QcfPageLine, QcfWord } from '../types/qcf';
+import type { RecallMode, SurahSummary } from '../types/quran';
+import { BISMILLAH } from '../data/starterSurahs';
+import { getMarginDivisionInfo, SAJDA_POSITIONS } from '../data/mushafMetadata';
+import { isAllahNameToken, lookupGharibWord, type GharibEntry } from '../data/gharibWords';
+import {
+  buildPageWordTajweedMap,
+  toArabicDigits,
+  type WordTajweedInfo,
+} from '../lib/tajweed';
+import { getQcfWordKey, type LiveWordStatus } from '../lib/liveMatcher';
+import {
+  buildQcfMutashabihatWordMap,
+  getCachedMutashabihatPage,
+  getMutashabihatColor,
+  loadMutashabihatPage,
+  prefetchMutashabihatNeighbors,
+  type MutashabihatMatch,
+  type MutashabihatPageData,
+} from '../lib/mutashabihat';
+
+const JUZ_ARABIC_NAMES: Record<number, string> = {
+  1: 'الجزء الأول',
+  2: 'الجزء الثاني',
+  3: 'الجزء الثالث',
+  4: 'الجزء الرابع',
+  5: 'الجزء الخامس',
+  6: 'الجزء السادس',
+  7: 'الجزء السابع',
+  8: 'الجزء الثامن',
+  9: 'الجزء التاسع',
+  10: 'الجزء العاشر',
+  11: 'الجزء الحادي عشر',
+  12: 'الجزء الثاني عشر',
+  13: 'الجزء الثالث عشر',
+  14: 'الجزء الرابع عشر',
+  15: 'الجزء الخامس عشر',
+  16: 'الجزء السادس عشر',
+  17: 'الجزء السابع عشر',
+  18: 'الجزء الثامن عشر',
+  19: 'الجزء التاسع عشر',
+  20: 'الجزء العشرون',
+  21: 'الجزء الحادي والعشرون',
+  22: 'الجزء الثاني والعشرون',
+  23: 'الجزء الثالث والعشرون',
+  24: 'الجزء الرابع والعشرون',
+  25: 'الجزء الخامس والعشرون',
+  26: 'الجزء السادس والعشرون',
+  27: 'الجزء السابع والعشرون',
+  28: 'الجزء الثامن والعشرون',
+  29: 'الجزء التاسع والعشرون',
+  30: 'الجزء الثلاثون',
+};
+
+// Module-level caches so fonts, page coordinates, and Tajweed maps load only once per session
+const qcfPageCache = new Map<number, QcfPageData>();
+const qcfPagePromises = new Map<number, Promise<QcfPageData>>();
+const qcfTajweedCache = new Map<number, Record<string, WordTajweedInfo>>();
+const loadedFontPages = new Set<number>();
+const fontPromises = new Map<number, Promise<void>>();
+
+async function loadQcfPageData(pageNumber: number): Promise<QcfPageData> {
+  const cached = qcfPageCache.get(pageNumber);
+  if (cached) return cached;
+
+  const existing = qcfPagePromises.get(pageNumber);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const resp = await fetch(`/api/quran/qcf/page/${pageNumber}`);
+    const json = (await resp.json()) as { page?: QcfPageData; error?: string };
+    if (!resp.ok || !json?.page) {
+      throw new Error(json?.error || `تعذر تحميل بيانات الصفحة ${pageNumber}`);
+    }
+    qcfPageCache.set(pageNumber, json.page);
+    return json.page;
+  })();
+
+  qcfPagePromises.set(pageNumber, promise);
+  try {
+    return await promise;
+  } finally {
+    qcfPagePromises.delete(pageNumber);
+  }
+}
+
+async function ensureQcfFontLoaded(pageNumber: number): Promise<void> {
+  if (loadedFontPages.has(pageNumber)) return;
+  const existing = fontPromises.get(pageNumber);
+  if (existing) return existing;
+
+  const familyName = `QCF_P${pageNumber}`;
+  const promise = (async () => {
+    const fontFace = new FontFace(
+      familyName,
+      `url('/api/quran/qcf/font/${pageNumber}') format('woff2')`,
+      { display: 'swap' }
+    );
+    const loaded = await fontFace.load();
+    document.fonts.add(loaded);
+    if (typeof document.fonts.ready?.then === 'function') {
+      await document.fonts.ready;
+    }
+    loadedFontPages.add(pageNumber);
+  })();
+
+  fontPromises.set(pageNumber, promise);
+  try {
+    await promise;
+  } finally {
+    fontPromises.delete(pageNumber);
+  }
+}
+
+const qcfTajweedPromises = new Map<number, Promise<Record<string, WordTajweedInfo>>>();
+
+async function loadQcfTajweedMap(pageNumber: number): Promise<Record<string, WordTajweedInfo>> {
+  const cached = qcfTajweedCache.get(pageNumber);
+  if (cached) return cached;
+  const existing = qcfTajweedPromises.get(pageNumber);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const r = await fetch(`/api/quran/tajweed/page/${pageNumber}`);
+    if (!r.ok) return {};
+    const json = (await r.json()) as { verses?: Record<string, string> };
+    if (!json?.verses) return {};
+    const mapped = buildPageWordTajweedMap(json.verses);
+    qcfTajweedCache.set(pageNumber, mapped);
+    return mapped;
+  })();
+
+  qcfTajweedPromises.set(pageNumber, promise);
+  try {
+    return await promise;
+  } finally {
+    qcfTajweedPromises.delete(pageNumber);
+  }
+}
+
+function prefetchNeighborPages(pageNumber: number) {
+  const neighbors = [pageNumber + 1, pageNumber - 1].filter((p) => p >= 1 && p <= 604);
+  for (const p of neighbors) {
+    if (!qcfPageCache.has(p)) {
+      void loadQcfPageData(p).catch(() => undefined);
+    }
+    if (!loadedFontPages.has(p)) {
+      void ensureQcfFontLoaded(p).catch(() => undefined);
+    }
+    if (!qcfTajweedCache.has(p)) {
+      void loadQcfTajweedMap(p).catch(() => undefined);
+    }
+  }
+}
+
+export interface QcfMadinahPageProps {
+  pageNumber: number;
+  allSurahs?: SurahSummary[];
+  pageBg?: string;
+  textColor?: string;
+  highlightColor?: string;
+  bookmarkColor?: string;
+  darkMode?: boolean;
+  activeAyahKey?: string;
+  onSelectWord?: (word: QcfWord) => void;
+  showNavBar?: boolean;
+  onChangePage?: (nextPage: number) => void;
+  compact?: boolean;
+  className?: string;
+  /** When true, page renders completely blank except ayah-end markers until each word is revealed by recitation */
+  tasmiMode?: boolean;
+  /** Optional map of word key (`${verse_key}:${position}`) -> live recitation status */
+  wordStates?: Record<string, LiveWordStatus>;
+  /** Hide Surah headers & Bismillah text while in strict blank-page Tasmi mode (keeps only ayah-end markers) */
+  strictBlankMarkersOnly?: boolean;
+  /** Fires whenever a QCF page finishes loading so callers can inspect the exact ordered word list */
+  onPageLoaded?: (page: QcfPageData) => void;
+  /** Position inside a two-page Arabic Mushaf spread (odd = right, even = left) for spine shading */
+  spreadSide?: 'right' | 'left' | 'single';
+  /** Enable official Quran Foundation Tajweed colors directly on the 15-line QCF V2 glyphs */
+  showTajweedColors?: boolean;
+  /** Highlight Gharib Quran words with dotted amber underline & click-to-explain */
+  highlightGharib?: boolean;
+  /** Highlight the Divine Name (الله / لله) */
+  highlightAllahName?: boolean;
+  /** Show Tajweed color legend underneath the Mushaf page */
+  showLegend?: boolean;
+  /** Callback when a user taps a highlighted Gharib word */
+  onSelectGharib?: (word: string, entry: GharibEntry) => void;
+  /** Sequential ayah reveal ('all' | 'sequential' | 'custom') */
+  revealMode?: 'all' | 'sequential' | 'custom';
+  /** Number of ayahs on this page to reveal (1-based) when revealMode !== 'all' */
+  revealedUpToIndex?: number;
+  /** Active recall mode ('full' | 'cloze' | 'first-letter' | 'hidden') */
+  recallMode?: RecallMode;
+  /** Keys of individually revealed words during active recall (`${verse_key}:${position}`) */
+  revealedWordKeys?: Set<string>;
+  /** Toggle individual word visibility during active recall */
+  onToggleRevealWord?: (wordKey: string) => void;
+  /** Mutashabihat Mushaf mode: colors ONLY parallel phrases repeating elsewhere in the Quran and shows matching locations on hover/tap */
+  mutashabihatMode?: boolean;
+}
+
+export function QcfMadinahPage({
+  pageNumber,
+  allSurahs = [],
+  pageBg,
+  textColor,
+  highlightColor,
+  bookmarkColor = '#B88E3B',
+  darkMode = false,
+  activeAyahKey,
+  onSelectWord,
+  showNavBar = false,
+  onChangePage,
+  compact = false,
+  className = '',
+  tasmiMode = false,
+  wordStates,
+  strictBlankMarkersOnly = false,
+  onPageLoaded,
+  spreadSide = 'single',
+  showTajweedColors = false,
+  highlightGharib = false,
+  highlightAllahName = false,
+  showLegend = false,
+  onSelectGharib,
+  revealMode = 'all',
+  revealedUpToIndex = 999,
+  recallMode = 'full',
+  revealedWordKeys,
+  onToggleRevealWord,
+  mutashabihatMode = false,
+}: QcfMadinahPageProps) {
+  const [pageData, setPageData] = useState<QcfPageData | null>(() => qcfPageCache.get(pageNumber) ?? null);
+  const [fontReady, setFontReady] = useState<boolean>(() => loadedFontPages.has(pageNumber));
+  const [loading, setLoading] = useState<boolean>(
+    () => !qcfPageCache.has(pageNumber) || !loadedFontPages.has(pageNumber)
+  );
+  const [error, setError] = useState<string>('');
+  const [retryToken, setRetryToken] = useState(0);
+  const [tajweedWordMap, setTajweedWordMap] = useState<Record<string, WordTajweedInfo>>(
+    () => qcfTajweedCache.get(pageNumber) || {}
+  );
+  const [localGharibPopup, setLocalGharibPopup] = useState<{ word: string; entry: GharibEntry } | null>(null);
+  const [mutData, setMutData] = useState<MutashabihatPageData | null>(() =>
+    getCachedMutashabihatPage(pageNumber)
+  );
+  const [mutLoading, setMutLoading] = useState(false);
+  const [mutError, setMutError] = useState('');
+  const [hoveredMutMatch, setHoveredMutMatch] = useState<MutashabihatMatch | null>(null);
+  const [pinnedMutMatch, setPinnedMutMatch] = useState<MutashabihatMatch | null>(null);
+  const mutHoverTimerRef = useRef<number | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const linesContainerRef = useRef<HTMLDivElement | null>(null);
+  const lineRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const [containerWidth, setContainerWidth] = useState(0);
+
+  // Load official Quran Foundation Tajweed rules in parallel via shared cache for instant coloring
+  useEffect(() => {
+    if (!showTajweedColors) return;
+    const cached = qcfTajweedCache.get(pageNumber);
+    if (cached) {
+      setTajweedWordMap(cached);
+      return;
+    }
+    let cancelled = false;
+    void loadQcfTajweedMap(pageNumber)
+      .then((mapped) => {
+        if (!cancelled && Object.keys(mapped).length > 0) {
+          setTajweedWordMap(mapped);
+        }
+      })
+      .catch(() => {
+        // Keep base ink rendering cleanly on transient errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pageNumber, showTajweedColors]);
+
+  // Load authoritative Mutashabihat matches for this page when mutashabihatMode is enabled
+  useEffect(() => {
+    if (!mutashabihatMode) {
+      setHoveredMutMatch(null);
+      setPinnedMutMatch(null);
+      setMutError('');
+      return;
+    }
+    const cached = getCachedMutashabihatPage(pageNumber);
+    if (cached) {
+      setMutData(cached);
+      setMutLoading(false);
+      setMutError('');
+      prefetchMutashabihatNeighbors(pageNumber);
+      return;
+    }
+    let cancelled = false;
+    setMutLoading(true);
+    setMutError('');
+    void loadMutashabihatPage(pageNumber)
+      .then((res) => {
+        if (cancelled) return;
+        setMutData(res);
+        setMutLoading(false);
+        prefetchMutashabihatNeighbors(pageNumber);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setMutError(err instanceof Error ? err.message : 'تعذر تحميل المتشابهات.');
+        setMutLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pageNumber, mutashabihatMode]);
+
+  useEffect(() => {
+    setLocalGharibPopup(null);
+    setHoveredMutMatch(null);
+    setPinnedMutMatch(null);
+  }, [pageNumber]);
+
+  const mutWordMap = useMemo(
+    () => (mutashabihatMode ? buildQcfMutashabihatWordMap(pageData, mutData) : {}),
+    [mutashabihatMode, pageData, mutData]
+  );
+
+  const activeMutMatch = pinnedMutMatch || hoveredMutMatch;
+
+  function scheduleClearHoverMut() {
+    if (mutHoverTimerRef.current) window.clearTimeout(mutHoverTimerRef.current);
+    mutHoverTimerRef.current = window.setTimeout(() => {
+      setHoveredMutMatch(null);
+    }, 180);
+  }
+
+  function cancelClearHoverMut() {
+    if (mutHoverTimerRef.current) {
+      window.clearTimeout(mutHoverTimerRef.current);
+      mutHoverTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (mutHoverTimerRef.current) window.clearTimeout(mutHoverTimerRef.current);
+    };
+  }, []);
+
+  // Build 1-based ayah order index per page for sequential reveal mode
+  const verseOrderIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!pageData) return map;
+    let idx = 0;
+    for (const line of pageData.lines) {
+      if (line.type !== 'words') continue;
+      for (const w of line.words) {
+        if (!map.has(w.verse_key)) {
+          idx += 1;
+          map.set(w.verse_key, idx);
+        }
+      }
+    }
+    return map;
+  }, [pageData]);
+
+  const surahNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const s of allSurahs) {
+      map.set(s.number, s.name);
+    }
+    return map;
+  }, [allSurahs]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError('');
+
+    const hasData = qcfPageCache.has(pageNumber);
+    const hasFont = loadedFontPages.has(pageNumber);
+    if (hasData) {
+      const cachedPage = qcfPageCache.get(pageNumber)!;
+      setPageData(cachedPage);
+      onPageLoaded?.(cachedPage);
+    } else {
+      setPageData(null);
+    }
+    setFontReady(hasFont);
+    setLoading(!hasData || !hasFont);
+
+    async function load() {
+      try {
+        const [data] = await Promise.all([
+          loadQcfPageData(pageNumber),
+          ensureQcfFontLoaded(pageNumber),
+        ]);
+        if (cancelled) return;
+        setPageData(data);
+        onPageLoaded?.(data);
+        setFontReady(true);
+        setLoading(false);
+        prefetchNeighborPages(pageNumber);
+      } catch (err) {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'تعذر تحميل صفحة مصحف المدينة.');
+        setLoading(false);
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageNumber, retryToken]);
+
+  // Track rendered container width so auto-fit re-runs cleanly on resize / orientation switch
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width || 0;
+      setContainerWidth(Math.round(w));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Exact King Fahd Complex QCF V2 calligraphy sizing + zero-transition synchronous fit
+  // Verified across official QCF V2 fonts (p3–p604): every justified 15-line page totals ~15.37–15.78 em,
+  // and opening pages (p1–p2) peak at ~12.02 em.
+  const estimatedFrameW = containerWidth > 0 ? containerWidth * 0.838 : 0;
+  const targetUniformPx = useMemo(() => {
+    if (!pageData || estimatedFrameW <= 0) return null;
+    if (pageData.is_opening_page) {
+      return Math.max(18, Math.min(200, estimatedFrameW / 12.6));
+    }
+    return Math.max(14, Math.min(180, estimatedFrameW / 16.05));
+  }, [pageData, estimatedFrameW]);
+
+  useLayoutEffect(() => {
+    if (!pageData || !fontReady || loading) return;
+    const wrapper = linesContainerRef.current;
+    if (!wrapper) return;
+
+    const frameW = wrapper.clientWidth || (containerWidth > 0 ? containerWidth * 0.838 : 0);
+    if (frameW <= 40) return;
+
+    const isOpening = pageData.is_opening_page;
+    const startPx = isOpening
+      ? Math.max(18, Math.min(200, frameW / 12.6))
+      : Math.max(14, Math.min(180, frameW / 16.05));
+    // Safe proportional floor prevents any transient font-swap metric from collapsing text to tiny glyphs
+    const minPx = isOpening ? Math.max(14, frameW / 16.5) : Math.max(12, frameW / 18.8);
+
+    const lineEls = Array.from(lineRefs.current.values()).filter(
+      (el) => el && el.isConnected && el.clientWidth > 20
+    );
+    if (lineEls.length === 0) return;
+
+    let uniformPx = startPx;
+    for (const el of lineEls) {
+      el.style.fontSize = `${uniformPx.toFixed(2)}px`;
+    }
+
+    // 1) Synchronous uniform fit using exact post-layout widths (zero CSS font-size transitions!)
+    let guard = 0;
+    while (uniformPx > minPx && guard < 28) {
+      const anyOverflow = lineEls.some((el) => el.scrollWidth > el.clientWidth + 1.5);
+      if (!anyOverflow) break;
+      uniformPx = Math.max(minPx, uniformPx - 0.35);
+      for (const el of lineEls) {
+        el.style.fontSize = `${uniformPx.toFixed(2)}px`;
+      }
+      guard += 1;
+    }
+
+    // 2) Micro-fit any single unusually wide line without shrinking the rest of the page
+    for (const el of lineEls) {
+      let lineSize = uniformPx;
+      let lineGuard = 0;
+      while (el.scrollWidth > el.clientWidth + 1.5 && lineSize > minPx && lineGuard < 14) {
+        lineSize = Math.max(minPx, lineSize - 0.35);
+        el.style.fontSize = `${lineSize.toFixed(2)}px`;
+        lineGuard += 1;
+      }
+    }
+
+    // 3) Re-verify once on the next frame after Chromium completes fresh FontFace raster shaping
+    let rafId = 0;
+    rafId = window.requestAnimationFrame(() => {
+      const wNow = wrapper.clientWidth;
+      if (wNow <= 40) return;
+      const freshStart = isOpening
+        ? Math.max(18, Math.min(200, wNow / 12.6))
+        : Math.max(14, Math.min(180, wNow / 16.05));
+      const freshMin = isOpening ? Math.max(14, wNow / 16.5) : Math.max(12, wNow / 18.8);
+      let px = freshStart;
+      for (const el of lineEls) el.style.fontSize = `${px.toFixed(2)}px`;
+      let g = 0;
+      while (px > freshMin && g < 28) {
+        if (!lineEls.some((el) => el.clientWidth > 20 && el.scrollWidth > el.clientWidth + 1.5)) break;
+        px = Math.max(freshMin, px - 0.35);
+        for (const el of lineEls) el.style.fontSize = `${px.toFixed(2)}px`;
+        g += 1;
+      }
+    });
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [pageData, fontReady, loading, containerWidth, compact]);
+
+  const effectiveBg = darkMode ? '#0F1816' : pageBg || '#FBF4E1';
+  const effectiveInk = darkMode ? '#EEF3F0' : textColor || '#161D18';
+  const effectiveHighlight = darkMode
+    ? 'rgba(200, 158, 74, 0.25)'
+    : highlightColor || 'rgba(184, 142, 59, 0.22)';
+  const fontFamily = fontReady ? `'QCF_P${pageNumber}', 'Amiri Quran', serif` : `'Amiri Quran', serif`;
+
+  const hasSajdaOnPage = useMemo(
+    () => SAJDA_POSITIONS.some((sj) => sj.page === pageNumber),
+    [pageNumber]
+  );
+
+  const headerSurahNames = useMemo(() => {
+    if (!pageData) return '';
+    return pageData.surah_numbers
+      .map((num) => surahNameMap.get(num) || `سورة ${toArabicDigits(num)}`)
+      .join(' · ');
+  }, [pageData, surahNameMap]);
+
+  function getSurahTitle(surahNum?: number): string {
+    if (!surahNum) return '';
+    return surahNameMap.get(surahNum) || `سورة ${toArabicDigits(surahNum)}`;
+  }
+
+  function renderLine(line: QcfPageLine) {
+    const isOpening = Boolean(pageData?.is_opening_page);
+
+    if (line.type === 'surah_header') {
+      if (tasmiMode && strictBlankMarkersOnly) {
+        return (
+          <div
+            key={`ln-${line.line_number}`}
+            aria-hidden="true"
+            className="w-full shrink-0"
+            style={{ height: isOpening ? '1.8rem' : '6.4%' }}
+          />
+        );
+      }
+      return (
+        <div
+          key={`ln-${line.line_number}`}
+          className="w-full flex items-center justify-center shrink-0"
+          style={{ height: isOpening ? 'auto' : '6.4%' }}
+        >
+          <div className="madinah-surah-band w-full rounded-sm px-3 py-[2px] flex items-center justify-center gap-2">
+            <span className="text-[11px] opacity-60 text-[#B88E3B]">۞</span>
+            <span
+              className="font-quran text-[clamp(14px,3.2vw,24px)] leading-tight whitespace-nowrap"
+              style={{ color: effectiveInk }}
+            >
+              {getSurahTitle(line.surah_number)}
+            </span>
+            <span className="text-[11px] opacity-60 text-[#B88E3B]">۞</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (line.type === 'bismillah') {
+      if (tasmiMode && strictBlankMarkersOnly) {
+        return (
+          <div
+            key={`ln-${line.line_number}`}
+            aria-hidden="true"
+            className="w-full shrink-0"
+            style={{ height: isOpening ? '1.5rem' : '6.2%' }}
+          />
+        );
+      }
+      return (
+        <div
+          key={`ln-${line.line_number}`}
+          className="w-full flex items-center justify-center shrink-0"
+          style={{ height: isOpening ? 'auto' : '6.2%' }}
+        >
+          <span
+            className="font-quran text-[clamp(13px,2.8vw,22px)] leading-none whitespace-nowrap"
+            style={{ color: effectiveInk }}
+          >
+            {BISMILLAH}
+          </span>
+        </div>
+      );
+    }
+
+    if (line.type === 'empty' || line.words.length === 0) {
+      return (
+        <div
+          key={`ln-${line.line_number}`}
+          aria-hidden="true"
+          className="w-full"
+          style={{ height: isOpening ? '0' : '6.2%' }}
+        />
+      );
+    }
+
+    // Opening pages 1–2 center inside the illuminated frame.
+    // On all regular 15-line pages (3–604), EVERY line justifies strictly from start (right edge)
+    // to end (left edge) matching the printed Madinah Mushaf — centering ONLY a tiny 1–2 word Surah closing line.
+    const nextLine = pageData?.lines.find((l) => l.line_number === line.line_number + 1);
+    const isSurahClosingShortLine =
+      (!nextLine || nextLine.type === 'surah_header') &&
+      line.words.filter((w) => w.char_type_name === 'word').length <= 2;
+    const shouldCenter = isOpening || isSurahClosingShortLine;
+
+    return (
+      <div
+        key={`ln-${line.line_number}`}
+        ref={(node) => {
+          if (node) lineRefs.current.set(line.line_number, node);
+          else lineRefs.current.delete(line.line_number);
+        }}
+        dir="rtl"
+        className={`w-full flex items-center flex-nowrap whitespace-nowrap overflow-visible leading-none ${
+          tasmiMode ? 'select-none' : 'select-text'
+        } ${shouldCenter ? 'justify-center gap-[0.14em]' : 'justify-between'}`}
+        style={{
+          fontFamily,
+          fontSize: targetUniformPx ? `${targetUniformPx.toFixed(2)}px` : undefined,
+          color: effectiveInk,
+          height: isOpening ? 'auto' : '6.25%',
+          fontSynthesis: 'none',
+          textRendering: 'optimizeLegibility',
+          WebkitFontSmoothing: 'antialiased',
+        }}
+      >
+        {line.words.map((word) => {
+          const isActive = Boolean(activeAyahKey && word.verse_key === activeAyahKey);
+          const isEndMarker = word.char_type_name === 'end';
+          const glyph = word.code_v2 || word.code_v1 || word.text_uthmani;
+          const wordKey = getQcfWordKey(word);
+
+          const status = tasmiMode ? wordStates?.[wordKey] : undefined;
+          const isBlankHidden = tasmiMode && !isEndMarker && !status;
+
+          // Sequential reveal check (in non-Tasmi reading/memorizing mode)
+          const ayahOrder = verseOrderIndexMap.get(word.verse_key) ?? 1;
+          const isSequentialHidden =
+            !tasmiMode && revealMode !== 'all' && !isEndMarker && ayahOrder > revealedUpToIndex;
+
+          // Active recall check (cloze / hidden) — keeps exact glyph box so all 15 lines stay locked!
+          const isWordManuallyRevealed = Boolean(
+            revealedWordKeys?.has(wordKey) ||
+              revealedWordKeys?.has(`${word.ayah_number}:${word.position - 1}`) ||
+              revealedWordKeys?.has(`${word.surah_number}:${word.ayah_number}:${word.position - 1}`)
+          );
+          const isRecallMasked =
+            !tasmiMode &&
+            !isEndMarker &&
+            !isSequentialHidden &&
+            !isWordManuallyRevealed &&
+            (recallMode === 'hidden' ||
+              (recallMode === 'cloze' && (word.position + word.ayah_number) % 3 === 0));
+
+          const tjInfo =
+            !tasmiMode && !mutashabihatMode && !isEndMarker && showTajweedColors
+              ? tajweedWordMap[wordKey]
+              : undefined;
+          const gharibEntry =
+            !tasmiMode && !mutashabihatMode && !isEndMarker && highlightGharib && word.text_uthmani
+              ? lookupGharibWord(word.text_uthmani)
+              : null;
+          const isAllahWord =
+            !tasmiMode && !mutashabihatMode && !isEndMarker && highlightAllahName && word.text_uthmani
+              ? isAllahNameToken(word.text_uthmani)
+              : false;
+          const mutInfo =
+            !tasmiMode && mutashabihatMode && !isEndMarker ? mutWordMap[wordKey] : undefined;
+          const mutStyle = mutInfo ? getMutashabihatColor(mutInfo.match.colorIndex) : null;
+          const isMutHighlighted = Boolean(mutInfo && activeMutMatch?.id === mutInfo.match.id);
+
+          let wordColor = effectiveInk;
+          let wordBg = isActive && !tasmiMode && !mutashabihatMode ? effectiveHighlight : 'transparent';
+          let wordBorderBottom: string | undefined;
+          let extraClass = '';
+
+          if (tasmiMode) {
+            if (isEndMarker) {
+              // Ayah-end markers (رؤوس الآيات) ALWAYS remain visible in crisp ornate color
+              wordColor = darkMode ? '#E5C57B' : '#1C5A3C';
+              wordBg = 'transparent';
+            } else if (!status) {
+              // Completely blank until pronounced — exact glyph box reserved so lines never jump
+              wordColor = 'transparent';
+              wordBg = 'transparent';
+            } else if (status === 'correct') {
+              wordColor = effectiveInk;
+              wordBg = isActive
+                ? darkMode
+                  ? 'rgba(56, 163, 151, 0.16)'
+                  : 'rgba(14, 107, 78, 0.08)'
+                : 'transparent';
+              extraClass = 'animate-fade-in';
+            } else if (status === 'wrong') {
+              wordColor = darkMode ? '#F88A8A' : '#A62E2E';
+              wordBg = darkMode ? 'rgba(166, 46, 46, 0.24)' : 'rgba(166, 46, 46, 0.12)';
+              extraClass = 'animate-fade-in underline decoration-[#A62E2E] decoration-2 underline-offset-4';
+            } else if (status === 'skipped') {
+              wordColor = darkMode ? '#F0BA68' : '#9A5B13';
+              wordBg = darkMode ? 'rgba(154, 91, 19, 0.22)' : 'rgba(154, 91, 19, 0.12)';
+              extraClass = 'animate-fade-in underline decoration-dotted decoration-[#9A5B13] underline-offset-4';
+            } else if (status === 'hinted') {
+              wordColor = darkMode ? '#DFBD70' : '#9C762F';
+              wordBg = darkMode ? 'rgba(156, 118, 47, 0.18)' : 'rgba(156, 118, 47, 0.10)';
+              extraClass = 'animate-fade-in';
+            }
+          } else if (isSequentialHidden) {
+            wordColor = 'transparent';
+            wordBg = 'transparent';
+          } else if (isRecallMasked) {
+            wordColor = 'transparent';
+            wordBg = darkMode ? 'rgba(200, 158, 74, 0.16)' : 'rgba(28, 90, 60, 0.10)';
+          } else if (isEndMarker) {
+            wordColor = mutashabihatMode
+              ? darkMode
+                ? '#C8D0CC'
+                : '#4A554E'
+              : isActive
+                ? bookmarkColor
+                : darkMode
+                  ? '#E5C57B'
+                  : '#1C5A3C';
+          } else if (mutInfo && mutStyle) {
+            // Mutashabihat Mushaf: ONLY parallel phrases are colored; non-matching words stay plain ink!
+            wordColor = darkMode ? mutStyle.darkText : mutStyle.lightText;
+            wordBg = isMutHighlighted
+              ? darkMode
+                ? mutStyle.darkHoverBg
+                : mutStyle.lightHoverBg
+              : darkMode
+                ? mutStyle.darkBg
+                : mutStyle.lightBg;
+            wordBorderBottom = `2px solid ${darkMode ? mutStyle.borderDark : mutStyle.borderLight}`;
+            extraClass = 'cursor-pointer';
+          } else if (isAllahWord) {
+            wordColor = darkMode ? '#FF8B99' : '#9F1E2E';
+          } else if (tjInfo) {
+            wordColor = darkMode ? tjInfo.darkColor : tjInfo.lightColor;
+          }
+
+          if (!tasmiMode && !mutashabihatMode && !isSequentialHidden && !isRecallMasked && gharibEntry) {
+            extraClass += ' underline decoration-dotted decoration-[#B46A1A] decoration-[1.5px] underline-offset-4';
+          }
+
+          const titleParts: string[] = [];
+          if (isBlankHidden) {
+            titleParts.push('انطق الكلمة لإظهارها');
+          } else if (isRecallMasked) {
+            titleParts.push('اضغط لكشف الكلمة');
+          } else if (isSequentialHidden) {
+            titleParts.push('آية لم تُظهر بعد');
+          } else if (mutInfo) {
+            titleParts.push(
+              `متشابهة في ${toArabicDigits(mutInfo.match.totalOccurrences)} مواضع: ${mutInfo.match.phraseText}`
+            );
+          } else {
+            if (word.text_uthmani) titleParts.push(`${word.text_uthmani} (${word.verse_key})`);
+            if (tjInfo) titleParts.push(`حكم التجويد: ${tjInfo.label}`);
+            if (gharibEntry) titleParts.push(`غريب: ${gharibEntry.meaning}`);
+          }
+
+          return (
+            <button
+              key={`${word.id}-${word.line_number}-${word.position}`}
+              type="button"
+              onMouseEnter={() => {
+                if (mutInfo) {
+                  cancelClearHoverMut();
+                  setHoveredMutMatch(mutInfo.match);
+                }
+              }}
+              onMouseLeave={() => {
+                if (mutInfo) {
+                  scheduleClearHoverMut();
+                }
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!tasmiMode && isRecallMasked && onToggleRevealWord) {
+                  onToggleRevealWord(wordKey);
+                  return;
+                }
+                if (!tasmiMode && mutInfo) {
+                  setPinnedMutMatch((prev) =>
+                    prev?.id === mutInfo.match.id ? null : mutInfo.match
+                  );
+                  return;
+                }
+                if (!tasmiMode && !isSequentialHidden && gharibEntry) {
+                  if (onSelectGharib) onSelectGharib(word.text_uthmani, gharibEntry);
+                  else setLocalGharibPopup({ word: word.text_uthmani, entry: gharibEntry });
+                  return;
+                }
+                onSelectWord?.(word);
+              }}
+              title={titleParts.join(' · ') || word.verse_key}
+              style={{
+                backgroundColor: wordBg,
+                color: wordColor,
+                borderBottom: wordBorderBottom,
+              }}
+              className={`inline-flex shrink-0 items-center justify-center rounded-[3px] px-0 py-0 leading-none transition-[color,background-color,opacity] duration-150 hover:opacity-90 focus:outline-none ${extraClass}`}
+            >
+              {glyph}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div dir="rtl" className={`w-full flex flex-col items-center gap-3 ${className}`}>
+      {showNavBar && onChangePage && (
+        <div className="w-full max-w-[680px] flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pageNumber <= 1}
+              onClick={() => onChangePage(Math.max(1, pageNumber - 1))}
+              className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg bg-[var(--bg-subtle)] text-xs font-medium disabled:opacity-35 hover:bg-[var(--bg-accent-soft)]"
+            >
+              <ChevronRight className="w-4 h-4" />
+              <span>السابقة</span>
+            </button>
+            <button
+              type="button"
+              disabled={pageNumber >= 604}
+              onClick={() => onChangePage(Math.min(604, pageNumber + 1))}
+              className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg bg-[var(--bg-subtle)] text-xs font-medium disabled:opacity-35 hover:bg-[var(--bg-accent-soft)]"
+            >
+              <span>التالية</span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[var(--ink-muted)] hidden sm:inline">صفحة</span>
+            <input
+              type="number"
+              min={1}
+              max={604}
+              value={pageNumber}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (Number.isInteger(n) && n >= 1 && n <= 604) onChangePage(n);
+              }}
+              aria-label="رقم صفحة المصحف"
+              className="w-16 min-h-[36px] px-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-center font-mono-num font-semibold"
+            />
+            <span className="text-[var(--ink-muted)] font-mono-num">/ 604</span>
+          </div>
+        </div>
+      )}
+
+      {/* Exact King Fahd Complex Madinah Mushaf Portrait Aspect Ratio (1 : 1.52) */}
+      <article
+        ref={containerRef}
+        aria-label={`صفحة ${pageNumber} (${pageNumber % 2 === 1 ? 'صفحة يمين' : 'صفحة يسار'}) من مصحف المدينة بخط عثمان طه (QCF V2)`}
+        className={`relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 transition-colors flex flex-col justify-between ${
+          pageNumber % 2 === 1 ? 'pr-[7.2%] pl-[2.6%]' : 'pl-[7.2%] pr-[2.6%]'
+        } py-[2.8%] sm:py-[3.2%] ${
+          spreadSide === 'right'
+            ? 'shadow-[inset_24px_0_32px_-20px_rgba(20,30,24,0.34)] dark:shadow-[inset_26px_0_34px_-16px_rgba(0,0,0,0.78)]'
+            : spreadSide === 'left'
+            ? 'shadow-[inset_-24px_0_32px_-20px_rgba(20,30,24,0.34)] dark:shadow-[inset_-26px_0_34px_-16px_rgba(0,0,0,0.78)]'
+            : pageNumber % 2 === 1
+            ? 'shadow-[inset_16px_0_24px_-18px_rgba(20,30,24,0.22)] dark:shadow-[inset_18px_0_26px_-16px_rgba(0,0,0,0.62)]'
+            : 'shadow-[inset_-16px_0_24px_-18px_rgba(20,30,24,0.22)] dark:shadow-[inset_-18px_0_26px_-16px_rgba(0,0,0,0.62)]'
+        }`}
+        style={{ backgroundColor: effectiveBg, color: effectiveInk }}
+      >
+        {/* Subtle Outer Paper-Stack Edge Strip (clearly shows Right vs Left side of the open Mushaf) */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 w-[6px] sm:w-[8px] z-10 ${
+            pageNumber % 2 === 1
+              ? 'right-0 border-l border-[#B88E3B]/28 bg-gradient-to-l from-black/[0.08] via-[#B88E3B]/[0.07] to-transparent dark:from-black/45 dark:via-[#C89E4A]/10'
+              : 'left-0 border-r border-[#B88E3B]/28 bg-gradient-to-r from-black/[0.08] via-[#B88E3B]/[0.07] to-transparent dark:from-black/45 dark:via-[#C89E4A]/10'
+          }`}
+        />
+
+        {/* Subtle Inner Spine Crease Line (opposite the outer margin) */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 w-[3px] z-10 ${
+            pageNumber % 2 === 1
+              ? 'left-0 bg-gradient-to-r from-black/[0.12] to-transparent dark:from-black/55'
+              : 'right-0 bg-gradient-to-l from-black/[0.12] to-transparent dark:from-black/55'
+          }`}
+        />
+
+        {/* Visible Outer Margin Hizb / Rub' Medallion + Right/Left Page Side Cue (Odd = Right, Even = Left) */}
+        {pageData && !(tasmiMode && strictBlankMarkersOnly) && (
+          (() => {
+            const divInfo = getMarginDivisionInfo(pageData.rub_el_hizb_number);
+            const isOddPage = pageNumber % 2 === 1;
+            return (
+              <div
+                aria-hidden="true"
+                className={`flex flex-col items-center justify-center gap-1.5 absolute top-[54%] -translate-y-1/2 z-10 select-none pointer-events-none ${
+                  isOddPage ? 'right-[0.9%]' : 'left-[0.9%]'
+                }`}
+                title={`${isOddPage ? 'صفحة يمين' : 'صفحة يسار'} · ${divInfo.quarterLabel} — الحزب ${toArabicDigits(divInfo.hizb)}`}
+              >
+                {!pageData.is_opening_page && (
+                  <div className="flex flex-col items-center justify-center w-[20px] sm:w-[28px] py-1.5 sm:py-2 px-0.5 rounded-full border border-[#B88E3B]/70 bg-[rgba(255,253,246,0.94)] dark:bg-[rgba(18,30,26,0.94)] shadow-sm text-center">
+                    <span className="text-[6.5px] sm:text-[7.5px] leading-[1.1] text-[#1C5A3C] dark:text-[#7FD1A6] font-sans font-bold">
+                      {divInfo.quarterInHizb === 1
+                        ? 'حزب'
+                        : divInfo.quarterInHizb === 2
+                        ? 'ربع'
+                        : divInfo.quarterInHizb === 3
+                        ? 'نصف'
+                        : '٣/٤'}
+                    </span>
+                    <span className="text-[7px] sm:text-[8.5px] leading-none font-bold text-[#9C762F] dark:text-[#E8C57B] mt-0.5">
+                      {toArabicDigits(divInfo.hizb)}
+                    </span>
+                  </div>
+                )}
+
+                <span
+                  className="text-[7px] sm:text-[8.5px] font-sans font-bold tracking-wide text-[#1C5A3C]/75 dark:text-[#7FD1A6]/80"
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  {isOddPage ? 'يمين' : 'يسار'}
+                </span>
+              </div>
+            );
+          })()
+        )}
+
+        {/* Mirrored Running Top Header Cartouche Tabs (Authentic Madinah Odd/Even Parity)
+            - Odd page (Right, e.g. 299): Juz on RIGHT (outer), Surah on LEFT (inner spine)
+            - Even page (Left, e.g. 300): Surah on RIGHT (inner spine), Juz on LEFT (outer) */}
+        {(() => {
+          const isOddPage = pageNumber % 2 === 1;
+          const juzNode = (
+            <span className="inline-flex items-center px-2.5 sm:px-3.5 py-[2px] rounded-t-md border-t border-x border-[#B88E3B]/65 bg-[rgba(255,253,246,0.6)] dark:bg-[rgba(24,38,32,0.5)] text-[clamp(10px,1.75vw,14px)] font-quran leading-tight whitespace-nowrap">
+              {pageData
+                ? JUZ_ARABIC_NAMES[pageData.juz_number] || `الجزء ${toArabicDigits(pageData.juz_number)}`
+                : ''}
+            </span>
+          );
+          const surahNode = (
+            <span className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-[2px] rounded-t-md border-t border-x border-[#B88E3B]/65 bg-[rgba(255,253,246,0.6)] dark:bg-[rgba(24,38,32,0.5)] text-[clamp(10px,1.75vw,14px)] font-quran leading-tight whitespace-nowrap">
+              {hasSajdaOnPage && (
+                <span title="موضع سجدة تلاوة" className="text-[#B88E3B] text-[0.95em]">
+                  ۩
+                </span>
+              )}
+              <span>{headerSurahNames}</span>
+            </span>
+          );
+
+          return (
+            <header
+              className="flex items-end justify-between gap-2 px-1 pb-[0.5%] shrink-0 opacity-95"
+              style={{ color: effectiveInk }}
+            >
+              {isOddPage ? (
+                <>
+                  {juzNode}
+                  {surahNode}
+                </>
+              ) : (
+                <>
+                  {surahNode}
+                  {juzNode}
+                </>
+              )}
+            </header>
+          );
+        })()}
+
+        {/* Ornate Double Frame Containing Either Opening Centered Lines (p1-2) or 15 Justified Lines (p3-604) */}
+        <div
+          className={`relative flex-1 min-h-0 rounded-[2px] overflow-hidden flex flex-col ${
+            pageData?.is_opening_page
+              ? 'madinah-opening-frame p-[6%] justify-center'
+              : 'madinah-outer-frame px-[3.2%] py-[2.4%] justify-between'
+          }`}
+          style={{ backgroundColor: effectiveBg }}
+        >
+          {/* Authentic Corner Geometric Flourishes on All 4 Corners */}
+          {!pageData?.is_opening_page && (
+            <>
+              <span aria-hidden="true" className="pointer-events-none absolute top-1 right-1 w-2.5 h-2.5 border-t border-r border-[#B88E3B]/80" />
+              <span aria-hidden="true" className="pointer-events-none absolute top-1 left-1 w-2.5 h-2.5 border-t border-l border-[#B88E3B]/80" />
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-1 right-1 w-2.5 h-2.5 border-b border-r border-[#B88E3B]/80" />
+              <span aria-hidden="true" className="pointer-events-none absolute bottom-1 left-1 w-2.5 h-2.5 border-b border-l border-[#B88E3B]/80" />
+            </>
+          )}
+
+          {loading ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-2.5 text-center p-4">
+              <Loader2 className="w-6 h-6 animate-spin text-[#1C5A3C] dark:text-[#7AD0A4]" />
+              <p className="text-xs font-medium opacity-75">
+                جارٍ تحميل خط الصفحة {toArabicDigits(pageNumber)} (QCF V2)...
+              </p>
+            </div>
+          ) : error ? (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center p-6">
+              <p className="text-xs opacity-80 max-w-xs">{error}</p>
+              <button
+                type="button"
+                onClick={() => setRetryToken((t) => t + 1)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1C5A3C] text-white text-xs font-medium hover:opacity-90"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              ref={linesContainerRef}
+              className={`w-full flex flex-col ${
+                pageData?.is_opening_page ? 'justify-center gap-[3.6%]' : 'h-full justify-between'
+              }`}
+            >
+              {pageData?.lines.map((line) => renderLine(line))}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Centered Arabic-Indic Page Number Framed Below Bottom Border */}
+        <footer
+          className="pt-[1.2%] flex items-center justify-center shrink-0"
+          style={{ color: effectiveInk }}
+        >
+          <span
+            className="text-[clamp(11px,1.75vw,14.5px)] font-quran leading-none px-3.5 py-[2px] rounded-b-md border-b border-x border-[#B88E3B]/55 opacity-95"
+          >
+            {toArabicDigits(pageNumber)}
+          </span>
+        </footer>
+      </article>
+
+      {/* Inline Gharib Meaning Card (Interactive 15-Line Mode) */}
+      {localGharibPopup && (
+        <div
+          className="w-full max-w-[680px] rounded-xl bg-[var(--bg-surface)] border border-[#B88E3B]/55 px-4 py-3 flex items-start justify-between gap-3 text-xs animate-fade-in"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="space-y-0.5">
+            <p className="font-bold text-[#9E5210] dark:text-[#F4C276]">
+              معنى من غريب القرآن: <span className="font-quran text-xl mr-1">{localGharibPopup.entry.word}</span>
+            </p>
+            <p className="text-[var(--ink-secondary)] leading-relaxed">{localGharibPopup.entry.meaning}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLocalGharibPopup(null)}
+            className="px-2 py-1 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
+
+      {/* Mutashabihat Floating Hover / Tap Locations Panel */}
+      {mutashabihatMode && !tasmiMode && activeMutMatch && (
+        <div
+          dir="rtl"
+          onMouseEnter={cancelClearHoverMut}
+          onMouseLeave={() => {
+            if (!pinnedMutMatch) scheduleClearHoverMut();
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] w-[94vw] max-w-lg max-h-[48vh] flex flex-col rounded-2xl bg-[var(--bg-surface)] text-[var(--ink-primary)] border border-[#B88E3B]/55 shadow-2xl overflow-hidden animate-fade-in"
+        >
+          {(() => {
+            const c = getMutashabihatColor(activeMutMatch.colorIndex);
+            return (
+              <>
+                <div
+                  className="px-4 py-2.5 border-b border-[var(--border-hairline)] flex items-start justify-between gap-3 shrink-0"
+                  style={{ backgroundColor: darkMode ? c.darkBg : c.lightBg }}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p
+                      className="font-quran text-xl leading-snug break-words"
+                      style={{ color: darkMode ? c.darkText : c.lightText }}
+                    >
+                      «{activeMutMatch.phraseText}»
+                    </p>
+                    <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      تشابهت في {toArabicDigits(activeMutMatch.totalOccurrences)} مواضع في القرآن الكريم
+                      {activeMutMatch.totalOccurrences > activeMutMatch.occurrences.length + 1
+                        ? ` (عرض أول ${toArabicDigits(activeMutMatch.occurrences.length)} مواضع أخرى)`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPinnedMutMatch(null);
+                      setHoveredMutMatch(null);
+                    }}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--bg-surface)]/80 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border border-[var(--border-hairline)]"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+
+                <ul className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)] px-3 py-1.5">
+                  {activeMutMatch.occurrences.map((occ, idx) => (
+                    <li key={`${occ.surahNumber}:${occ.ayahNumber}-${idx}`} className="py-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onChangePage) {
+                            setPinnedMutMatch(null);
+                            setHoveredMutMatch(null);
+                            onChangePage(occ.page);
+                          }
+                        }}
+                        disabled={!onChangePage}
+                        className={`w-full text-right rounded-xl px-2.5 py-1.5 transition-colors ${
+                          onChangePage ? 'hover:bg-[var(--bg-subtle)] cursor-pointer' : 'cursor-default'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-[var(--ink-primary)]">
+                            {occ.surahName} · آية {toArabicDigits(occ.ayahNumber)}
+                          </span>
+                          <span className="text-[11px] font-medium text-[var(--accent-emerald)] bg-[var(--bg-accent-soft)] px-2 py-0.5 rounded-md">
+                            صفحة {toArabicDigits(occ.page)}
+                          </span>
+                        </div>
+                        <p className="font-quran text-base text-[var(--ink-secondary)] leading-relaxed mt-1">
+                          {occ.snippet}
+                        </p>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Mutashabihat Compact Status Hint Bar */}
+      {mutashabihatMode && !tasmiMode && (
+        <div className="w-full max-w-[680px] flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] sm:text-xs text-[var(--ink-secondary)] px-3 py-1.5 rounded-xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)]">
+          {mutLoading ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0B646F] dark:text-[#6FE0EC]" />
+              <span>جارٍ استخراج المتشابهات من القرآن الكريم...</span>
+            </span>
+          ) : mutError ? (
+            <span className="text-[var(--status-err)]">{mutError}</span>
+          ) : (
+            <>
+              <span className="font-semibold text-[var(--ink-primary)]">
+                نسخة المتشابهات ({toArabicDigits(mutData?.totalGroups ?? 0)} موضعاً متشابهاً في الصفحة)
+              </span>
+              <span className="text-[var(--ink-muted)]">
+                تلوين المتشابه فقط · مرّر أو اضغط على أي عبارة ملونة لعرض مواضعها
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Official Tajweed Color Legend */}
+      {!mutashabihatMode && showLegend && showTajweedColors && !tasmiMode && (
+        <div className="w-full max-w-[680px] flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] sm:text-xs pt-0.5 px-2">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#B31B34] dark:text-[#FF7B8E]">
+            <span className="w-2.5 h-2.5 rounded-full bg-current" />
+            مد لازم / واجب
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#C85A17] dark:text-[#FFA66B]">
+            <span className="w-2.5 h-2.5 rounded-full bg-current" />
+            مد جائز / عارض
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#0E7A4D] dark:text-[#5BE0A5]">
+            <span className="w-2.5 h-2.5 rounded-full bg-current" />
+            غنة / إخفاء / إدغام بغنة
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#0D73A5] dark:text-[#6AD1FF]">
+            <span className="w-2.5 h-2.5 rounded-full bg-current" />
+            قلقلة / إقلاب
+          </span>
+          {highlightGharib && (
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#9E5210] dark:text-[#F4C276]">
+              <span className="w-3 border-b-2 border-dotted border-current" />
+              غريب القرآن
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

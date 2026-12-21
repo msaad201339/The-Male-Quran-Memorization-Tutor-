@@ -1,0 +1,13 @@
+{
+  "file": "quran-uthmani.json",
+  "source": "Tanzil Project (quran-uthmani)",
+  "sourceUrl": "https://tanzil.net",
+  "metadataSource": "Tanzil Project (quran-data.xml v1.0)",
+  "verificationSource": "Quran.com API v4 (text_uthmani)",
+  "version": "Uthmani, Version 1.1",
+  "downloadedAt": "2026-12-21T08:04:00.702Z",
+  "sha256": "50ad9cf410c0c94bffdcd967af6b63588d41b6a5189a31ca7f583f48999f445b",
+  "byteSize": 1807620,
+  "surahCount": 114,
+  "ayahCount": 6236
+}

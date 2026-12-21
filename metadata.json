@@ -1,0 +1,6 @@
+{
+  "name": "المحفظ الذكي",
+  "description": "تطبيق المحفظ الذكي للقرآن الكريم على الجوال والكمبيوتر لتحفيظ الأطفال والكبار وتوضيح المعاني بأحدث الطرق العالمية والطرق القديمة مع التسميع والتصحيح الذكي ومصحف المدينة الملون بالتجويد.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

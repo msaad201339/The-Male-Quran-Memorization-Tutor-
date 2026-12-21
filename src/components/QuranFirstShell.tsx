@@ -1,0 +1,1794 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark,
+  BookOpen,
+  BookOpenText,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  Eye,
+  EyeOff,
+  GitBranch,
+  Layers,
+  Loader2,
+  Maximize2,
+  Mic,
+  Minimize2,
+  Minus,
+  Moon,
+  Pause,
+  Play,
+  Plus,
+  RectangleVertical,
+  RotateCcw,
+  Share2,
+  SkipForward,
+  Square,
+  Sun,
+  X,
+} from 'lucide-react';
+import type {
+  BookmarkRecord,
+  LearnerAudience,
+  RecallMode,
+  SurahSummary,
+} from '../types/quran';
+import type { QcfPageData, QcfWord } from '../types/qcf';
+import type {
+  MushafCustomization,
+  MushafEngine,
+  PageBookmark,
+  ReaderOrientation,
+  ThemeMode,
+} from '../types/mushafReader';
+import type { AppLocale } from '../i18n';
+import { getReciterById } from '../data/reciters';
+import type { GharibEntry } from '../data/gharibWords';
+import { tokenizeArabicWords } from '../lib/arabic';
+import {
+  createInitialMatchState,
+  extractRecitableWords,
+  getQcfWordKey,
+  processTranscriptTokens,
+  type LiveMatchState,
+} from '../lib/liveMatcher';
+import { toArabicDigits } from '../lib/tajweed';
+import { QcfMadinahPage } from './QcfMadinahPage';
+import { QuranMainMenu } from './QuranMainMenu';
+import { MushafIndexDrawer, type IndexDrawerTab } from './MushafIndexDrawer';
+import { MushafCustomizeDrawer } from './MushafCustomizeDrawer';
+import { AyahActionSheet, type AyahSheetTab } from './AyahActionSheet';
+import { copyVerifiedAyah, shareVerifiedAyah } from '../lib/localQuran';
+import type { AppRoute } from './TopNav';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+}
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
+
+const LAST_PAGE_KEY = 'rattil_last_mushaf_page_v1';
+const LAST_READING_KEY = 'rattil_last_reading_v1';
+
+interface SavedReadingPosition {
+  pageNumber: number;
+  juzNumber: number;
+  surahNumber: number;
+  surahName: string;
+  updatedAt: string;
+}
+
+function readSavedReadingPosition(): SavedReadingPosition | null {
+  try {
+    const raw = localStorage.getItem(LAST_READING_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedReadingPosition>;
+      if (parsed.pageNumber && Number.isInteger(parsed.pageNumber) && parsed.pageNumber >= 1 && parsed.pageNumber <= 604) {
+        return {
+          pageNumber: parsed.pageNumber,
+          juzNumber: parsed.juzNumber || 1,
+          surahNumber: parsed.surahNumber || 1,
+          surahName: parsed.surahName || '',
+          updatedAt: parsed.updatedAt || '',
+        };
+      }
+    }
+    const legacy = Number(localStorage.getItem(LAST_PAGE_KEY));
+    if (Number.isInteger(legacy) && legacy >= 1 && legacy <= 604) {
+      return { pageNumber: legacy, juzNumber: 1, surahNumber: 1, surahName: '', updatedAt: '' };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+interface SelectedAyahInfo {
+  surahNumber: number;
+  ayahNumber: number;
+  surahName: string;
+  text: string;
+}
+
+interface QuranFirstShellProps {
+  allSurahs: SurahSummary[];
+  initialPage?: number;
+  audience: LearnerAudience;
+  reciterId: string;
+  onChangeReciter: (id: string) => void;
+  darkMode: boolean;
+  themeMode: ThemeMode;
+  onChangeThemeMode: (mode: ThemeMode) => void;
+  onToggleDarkMode: () => void;
+  mushafEngine: MushafEngine;
+  onChangeMushafEngine: (engine: MushafEngine) => void;
+  mushafCustom: MushafCustomization;
+  onChangeMushafCustom: (next: MushafCustomization) => void;
+  pageBookmarks: PageBookmark[];
+  ayahBookmarks: BookmarkRecord[];
+  onTogglePageBookmark: (pageNumber: number, surahName: string, juz: number) => void;
+  onDeletePageBookmark: (pageNumber: number) => void;
+  onToggleAyahBookmark: (surahNumber: number, surahName: string, ayahNumber: number, ayahText: string) => void;
+  onDeleteAyahBookmark: (id: string) => void;
+  onNavigateRoute: (route: AppRoute) => void;
+  onOpenFullTasmi: (surahNumber: number, pageNumber: number) => void;
+  onOpenAccount: () => void;
+  isSignedIn: boolean;
+  accountLabel: string;
+  locale: AppLocale;
+  onChangeLocale: (loc: AppLocale) => void;
+}
+
+export function QuranFirstShell({
+  allSurahs,
+  initialPage,
+  audience,
+  reciterId,
+  onChangeReciter,
+  darkMode,
+  themeMode,
+  onChangeThemeMode,
+  onToggleDarkMode,
+  mushafEngine,
+  onChangeMushafEngine,
+  mushafCustom,
+  onChangeMushafCustom,
+  pageBookmarks,
+  ayahBookmarks,
+  onTogglePageBookmark,
+  onDeletePageBookmark,
+  onToggleAyahBookmark,
+  onDeleteAyahBookmark,
+  onNavigateRoute,
+  onOpenFullTasmi,
+  onOpenAccount,
+  isSignedIn,
+  accountLabel,
+  locale,
+  onChangeLocale,
+}: QuranFirstShellProps) {
+  const savedPos = useMemo(() => readSavedReadingPosition(), []);
+
+  const [pageNumber, setPageNumber] = useState<number>(() => {
+    if (initialPage && initialPage >= 1 && initialPage <= 604) return initialPage;
+    return savedPos?.pageNumber || 1;
+  });
+
+  // Track live viewport size & device rotation so mobile landscape unlocks huge readable Quran text
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 390,
+    h: typeof window !== 'undefined' ? window.innerHeight : 844,
+  }));
+
+  const [orientation, setOrientation] = useState<ReaderOrientation>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerHeight >= 600
+      ? 'landscape'
+      : 'portrait'
+  );
+  const [userPinnedOrientation, setUserPinnedOrientation] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [autoFlipEnabled, setAutoFlipEnabled] = useState(false);
+  const [autoFlipSeconds, setAutoFlipSeconds] = useState(30);
+
+  useEffect(() => {
+    const syncViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setViewport({ w, h });
+      if (!userPinnedOrientation) {
+        // Large tablet/desktop landscape -> authentic 2-page spread; phone rotation -> single wide large-text page
+        setOrientation(w >= 1024 && h >= 600 ? 'landscape' : 'portrait');
+      }
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    const mq = window.matchMedia?.('(orientation: landscape)');
+    mq?.addEventListener?.('change', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      mq?.removeEventListener?.('change', syncViewport);
+    };
+  }, [userPinnedOrientation]);
+
+  const isPhoneLandscape = viewport.w > viewport.h && viewport.w < 1024;
+
+  // Menu & Drawers
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editionMenuOpen, setEditionMenuOpen] = useState(false);
+  const editionMenuRef = useRef<HTMLDivElement | null>(null);
+  const [indexOpen, setIndexOpen] = useState(false);
+  const [indexTab, setIndexTab] = useState<IndexDrawerTab>('surahs');
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [selectedGharib, setSelectedGharib] = useState<{ word: string; entry: GharibEntry } | null>(null);
+  const [ayahSheetOpen, setAyahSheetOpen] = useState(false);
+  const [ayahSheetTab, setAyahSheetTab] = useState<AyahSheetTab>('tafsir');
+
+  // Immersive Full-Screen Auto-Hiding Taskbar (desktop & mobile)
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [edgesVisible, setEdgesVisible] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const chromeHideTimerRef = useRef<number | null>(null);
+  const anyOverlayOpen = menuOpen || editionMenuOpen || indexOpen || customizeOpen || ayahSheetOpen;
+
+  const scheduleChromeHide = useCallback((delayMs = 2800) => {
+    if (chromeHideTimerRef.current) window.clearTimeout(chromeHideTimerRef.current);
+    chromeHideTimerRef.current = window.setTimeout(() => {
+      setChromeVisible(false);
+    }, delayMs);
+  }, []);
+
+  const revealChrome = useCallback(
+    (delayMs = 3500) => {
+      setChromeVisible(true);
+      scheduleChromeHide(delayMs);
+    },
+    [scheduleChromeHide]
+  );
+
+  // Auto-hide taskbar shortly after initial load (and keep visible while any menu/sheet is open)
+  useEffect(() => {
+    if (anyOverlayOpen) {
+      if (chromeHideTimerRef.current) window.clearTimeout(chromeHideTimerRef.current);
+      setChromeVisible(true);
+      return;
+    }
+    scheduleChromeHide(2600);
+    return () => {
+      if (chromeHideTimerRef.current) window.clearTimeout(chromeHideTimerRef.current);
+    };
+  }, [anyOverlayOpen, scheduleChromeHide]);
+
+  // Track native browser fullscreen state (for OS/browser taskbar hiding)
+  useEffect(() => {
+    const onFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleNativeFullscreen = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    } else {
+      void document.documentElement.requestFullscreen?.().catch(() => undefined);
+    }
+  }, []);
+
+  // Keyboard toggle ('m' or Escape reveals taskbar cleanly when no menu is open)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (anyOverlayOpen) return;
+      if (e.key === 'm' || e.key === 'M') {
+        setChromeVisible((v) => {
+          const next = !v;
+          if (next) scheduleChromeHide(3500);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anyOverlayOpen, scheduleChromeHide]);
+
+  useEffect(() => {
+    if (!editionMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (editionMenuRef.current && !editionMenuRef.current.contains(e.target as Node)) {
+        setEditionMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditionMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [editionMenuOpen]);
+
+  // Loaded QCF page data cache for metadata, audio queue & Tasmi
+  const [loadedPages, setLoadedPages] = useState<Record<number, QcfPageData>>({});
+
+  // Contextual Ayah selection & playback
+  const [selectedAyah, setSelectedAyah] = useState<SelectedAyahInfo | null>(null);
+  const [ayahActionToast, setAyahActionToast] = useState('');
+  const [ayahCopiedKey, setAyahCopiedKey] = useState('');
+  const [playbackRate, setPlaybackRate] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('rattil_playback_rate'));
+      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 2) return saved;
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
+  const [repeatAyah, setRepeatAyah] = useState(false);
+  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState('');
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const loopCancelRef = useRef(false);
+  const playbackRateRef = useRef(playbackRate);
+  const repeatAyahRef = useRef(repeatAyah);
+
+  // Memorization reveal / recall state (in-place on the 15-line QCF V2 page)
+  const [revealMode, setRevealMode] = useState<'all' | 'sequential' | 'custom'>('all');
+  const [revealedUpToAyah, setRevealedUpToAyah] = useState(1);
+  const [recallMode, setRecallMode] = useState<RecallMode>('full');
+  const [revealedWordKeys, setRevealedWordKeys] = useState<Set<string>>(new Set());
+
+  // In-place Blank-Page Live Word-by-Word Tasmi state
+  const [tasmiActive, setTasmiActive] = useState(false);
+  const [strictBlankOnly, setStrictBlankOnly] = useState(true);
+  const [peekAll, setPeekAll] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [interimText, setInterimText] = useState('');
+  const [tasmiError, setTasmiError] = useState('');
+  const [matchState, setMatchState] = useState<LiveMatchState>(() => createInitialMatchState());
+
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const shouldKeepListeningRef = useRef(false);
+  const committedTokensRef = useRef<string[]>([]);
+  const finalMatchRef = useRef<LiveMatchState>(createInitialMatchState());
+  const pageWordsRef = useRef<QcfWord[]>([]);
+
+  // Swipe & two-finger pinch-to-zoom tracking
+  const touchStartX = useRef<number | null>(null);
+  const touchStartY = useRef<number | null>(null);
+  const pinchStartDist = useRef<number | null>(null);
+  const pinchStartZoom = useRef<number>(1);
+
+  const selectedReciter = useMemo(() => getReciterById(reciterId), [reciterId]);
+
+  const surahNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const s of allSurahs) map.set(s.number, s.name);
+    return map;
+  }, [allSurahs]);
+
+  // Arabic Mushaf open-book pairing: odd page on RIGHT, even page on LEFT ([1,2], [3,4], [299,300], ...)
+  // When Tasmi is active, focus strictly on the single active page so recitation stays laser-sharp!
+  const displayedPages = useMemo(() => {
+    if (orientation === 'landscape' && !tasmiActive) {
+      const rightPage = pageNumber % 2 === 1 ? pageNumber : Math.max(1, pageNumber - 1);
+      const leftPage = rightPage + 1 <= 604 ? rightPage + 1 : null;
+      return leftPage ? [rightPage, leftPage] : [rightPage];
+    }
+    return [pageNumber];
+  }, [orientation, pageNumber, tasmiActive]);
+
+  const currentPageData = loadedPages[pageNumber] ?? null;
+  const pageWords = useMemo(() => extractRecitableWords(currentPageData), [currentPageData]);
+
+  const allowBismillahSkip = useMemo(() => {
+    if (!currentPageData) return true;
+    return !currentPageData.surah_numbers.includes(1);
+  }, [currentPageData]);
+
+  useEffect(() => {
+    pageWordsRef.current = pageWords;
+  }, [pageWords]);
+
+  // Derived page label (falls back immediately to last saved Juz/Surah while fetching)
+  const currentSurahNumber = currentPageData?.surah_numbers?.[0] ?? savedPos?.surahNumber ?? 1;
+  const currentSurahName =
+    surahNameMap.get(currentSurahNumber) ||
+    savedPos?.surahName ||
+    `سورة ${toArabicDigits(currentSurahNumber)}`;
+  const currentJuz = currentPageData?.juz_number ?? savedPos?.juzNumber ?? 1;
+
+  // Persist complete last reading location (page + Juz + Surah) so reopening lands directly where you stopped
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAST_PAGE_KEY, String(pageNumber));
+      const payload: SavedReadingPosition = {
+        pageNumber,
+        juzNumber: currentPageData?.juz_number ?? (savedPos?.pageNumber === pageNumber ? savedPos.juzNumber : currentJuz),
+        surahNumber: currentPageData?.surah_numbers?.[0] ?? (savedPos?.pageNumber === pageNumber ? savedPos.surahNumber : currentSurahNumber),
+        surahName: currentPageData ? currentSurahName : savedPos?.pageNumber === pageNumber ? savedPos.surahName : currentSurahName,
+        updatedAt: new Date().toISOString(),
+      };
+      localStorage.setItem(LAST_READING_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore
+    }
+  }, [pageNumber, currentPageData, currentJuz, currentSurahNumber, currentSurahName, savedPos]);
+
+  // Keep audio playbackRate & repeat flags synced live
+  useEffect(() => {
+    playbackRateRef.current = playbackRate;
+    try {
+      localStorage.setItem('rattil_playback_rate', String(playbackRate));
+    } catch {
+      // ignore
+    }
+    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
+  }, [playbackRate]);
+
+  useEffect(() => {
+    repeatAyahRef.current = repeatAyah;
+  }, [repeatAyah]);
+
+  const isCurrentPageBookmarked = useMemo(
+    () => pageBookmarks.some((b) => b.pageNumber === pageNumber),
+    [pageBookmarks, pageNumber]
+  );
+
+  const isSelectedAyahBookmarked = useMemo(
+    () =>
+      selectedAyah
+        ? ayahBookmarks.some(
+            (b) =>
+              b.surahNumber === selectedAyah.surahNumber &&
+              b.ayahNumber === selectedAyah.ayahNumber
+          )
+        : false,
+    [ayahBookmarks, selectedAyah]
+  );
+
+  // Ordered distinct ayahs on the current page (for sequential reveal & continuous audio)
+  const pageAyahList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: SelectedAyahInfo[] = [];
+    for (const w of pageWords) {
+      if (seen.has(w.verse_key)) continue;
+      seen.add(w.verse_key);
+      list.push({
+        surahNumber: w.surah_number,
+        ayahNumber: w.ayah_number,
+        surahName: surahNameMap.get(w.surah_number) || `سورة ${toArabicDigits(w.surah_number)}`,
+        text: '',
+      });
+    }
+    return list;
+  }, [pageWords, surahNameMap]);
+
+  // Helper to get ayah text from loaded page words
+  const getAyahText = useCallback(
+    (sNum: number, aNum: number): string => {
+      const targetKey = `${sNum}:${aNum}`;
+      return pageWords
+        .filter((w) => w.verse_key === targetKey)
+        .map((w) => w.text_uthmani)
+        .join(' ');
+    },
+    [pageWords]
+  );
+
+  // === AUDIO PLAYBACK ENGINE ===
+  const stopAudio = useCallback(() => {
+    loopCancelRef.current = true;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setIsPlayingAudio(false);
+    setAudioLoading(false);
+  }, []);
+
+  const playSingleClip = useCallback((url: string): Promise<void> => {
+    return new Promise<void>((resolve, reject) => {
+      const audio = new Audio(url);
+      audio.preload = 'auto';
+      audio.playbackRate = playbackRateRef.current;
+      audioRef.current = audio;
+      audio.oncanplay = () => {
+        if (!loopCancelRef.current) {
+          audio.playbackRate = playbackRateRef.current;
+          setAudioLoading(false);
+          setIsPlayingAudio(true);
+        }
+      };
+      audio.onended = () => resolve();
+      audio.onerror = () => reject(new Error('تعذر تشغيل تلاوة الآية حالياً.'));
+      audio.play().catch(reject);
+    });
+  }, []);
+
+  const playFromAyah = useCallback(
+    async (startTarget: SelectedAyahInfo) => {
+      stopAudio();
+      loopCancelRef.current = false;
+      setAudioError('');
+      setAudioLoading(true);
+      setSelectedAyah(startTarget);
+
+      // Build queue starting from tapped ayah through the rest of the page
+      const startIdx = pageAyahList.findIndex(
+        (a) => a.surahNumber === startTarget.surahNumber && a.ayahNumber === startTarget.ayahNumber
+      );
+      const queue = startIdx >= 0 ? pageAyahList.slice(startIdx) : [startTarget];
+
+      try {
+        if (repeatAyahRef.current) {
+          while (!loopCancelRef.current) {
+            const url = `/api/quran/audio/${encodeURIComponent(selectedReciter.id)}/${startTarget.surahNumber}/${startTarget.ayahNumber}`;
+            await playSingleClip(url);
+            if (!repeatAyahRef.current) break;
+          }
+        } else {
+          for (const item of queue) {
+            if (loopCancelRef.current) break;
+            setSelectedAyah(item);
+            const url = `/api/quran/audio/${encodeURIComponent(selectedReciter.id)}/${item.surahNumber}/${item.ayahNumber}`;
+            await playSingleClip(url);
+          }
+        }
+      } catch (err) {
+        if (!loopCancelRef.current) {
+          setAudioError(err instanceof Error ? err.message : 'تعذر تشغيل التلاوة.');
+        }
+      } finally {
+        if (!loopCancelRef.current) {
+          setIsPlayingAudio(false);
+          setAudioLoading(false);
+        }
+      }
+    },
+    [pageAyahList, playSingleClip, selectedReciter.id, stopAudio]
+  );
+
+  function handleTogglePlaySelected() {
+    if (isPlayingAudio || audioLoading) {
+      stopAudio();
+      return;
+    }
+    const target = selectedAyah || pageAyahList[0];
+    if (target) void playFromAyah(target);
+  }
+
+  function handleStepAyah(delta: number) {
+    if (!selectedAyah || pageAyahList.length === 0) return;
+    const idx = pageAyahList.findIndex(
+      (a) => a.surahNumber === selectedAyah.surahNumber && a.ayahNumber === selectedAyah.ayahNumber
+    );
+    const nextIdx = Math.max(0, Math.min(pageAyahList.length - 1, idx + delta));
+    const next = pageAyahList[nextIdx];
+    if (!next) return;
+    setSelectedAyah(next);
+    if (isPlayingAudio) void playFromAyah(next);
+  }
+
+  // === LIVE BLANK-PAGE TASMI ENGINE ===
+  const stopLiveListening = useCallback(() => {
+    shouldKeepListeningRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop race
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+    setInterimText('');
+  }, []);
+
+  const resetTasmiMatch = useCallback(() => {
+    stopLiveListening();
+    committedTokensRef.current = [];
+    const fresh = createInitialMatchState();
+    finalMatchRef.current = fresh;
+    setMatchState(fresh);
+    setInterimText('');
+    setTasmiError('');
+    setPeekAll(false);
+  }, [stopLiveListening]);
+
+  const startLiveListening = useCallback(() => {
+    setTasmiError('');
+    setPeekAll(false);
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setTasmiError('متصفحك لا يدعم التعرّف الصوتي الحي — يمكنك استخدام التسميع الكتابي أو التسجيل الكامل.');
+      return;
+    }
+    if (pageWordsRef.current.length === 0) {
+      setTasmiError('انتظر لحظة حتى يكتمل تحميل كلمات الصفحة.');
+      return;
+    }
+
+    shouldKeepListeningRef.current = true;
+    const bootRecognizer = () => {
+      if (!shouldKeepListeningRef.current) return;
+      const rec = new Ctor();
+      rec.lang = 'ar-SA';
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      let sessionFinalTokens: string[] = [];
+
+      rec.onresult = (ev) => {
+        const finalParts: string[] = [];
+        const interimParts: string[] = [];
+        for (let i = 0; i < ev.results.length; i++) {
+          const item = ev.results[i];
+          const text = item?.[0]?.transcript?.trim() || '';
+          if (!text) continue;
+          if (item.isFinal) finalParts.push(text);
+          else interimParts.push(text);
+        }
+        const newFinalTokens = tokenizeArabicWords(finalParts.join(' '));
+        sessionFinalTokens = newFinalTokens;
+        const interimTokens = tokenizeArabicWords(interimParts.join(' '));
+        const combinedFinal = [...committedTokensRef.current, ...newFinalTokens];
+
+        if (combinedFinal.length > finalMatchRef.current.lastProcessedTokenCount) {
+          finalMatchRef.current = processTranscriptTokens(
+            finalMatchRef.current,
+            pageWordsRef.current,
+            combinedFinal,
+            { allowBismillahSkip, isFinalChunk: true }
+          );
+        }
+
+        let displayState = finalMatchRef.current;
+        if (interimTokens.length > 0) {
+          displayState = processTranscriptTokens(
+            finalMatchRef.current,
+            pageWordsRef.current,
+            [...combinedFinal, ...interimTokens],
+            { allowBismillahSkip, isFinalChunk: false }
+          );
+        }
+        setMatchState(displayState);
+        setInterimText(interimParts.join(' ').trim());
+      };
+
+      rec.onerror = (ev) => {
+        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+          setTasmiError('يرجى السماح بالوصول إلى الميكروفون لبدء التسميع الحي.');
+          stopLiveListening();
+        } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+          setTasmiError('تعذر التقاط الصوت مؤقتاً، أعد المحاولة.');
+        }
+      };
+
+      rec.onend = () => {
+        if (sessionFinalTokens.length > 0) {
+          committedTokensRef.current = [...committedTokensRef.current, ...sessionFinalTokens];
+        }
+        if (shouldKeepListeningRef.current) {
+          window.setTimeout(() => bootRecognizer(), 140);
+        } else {
+          setIsListening(false);
+        }
+      };
+
+      recognitionRef.current = rec;
+      try {
+        rec.start();
+        setIsListening(true);
+      } catch {
+        setTasmiError('تعذر تشغيل الميكروفون.');
+        stopLiveListening();
+      }
+    };
+
+    bootRecognizer();
+  }, [allowBismillahSkip, stopLiveListening]);
+
+  function handleStartTasmi(autoListen = false) {
+    stopAudio();
+    setSelectedAyah(null);
+    setRevealMode('all');
+    setRecallMode('full');
+    setChromeVisible(false);
+    setEdgesVisible(false);
+    setTasmiActive(true);
+    resetTasmiMatch();
+    if (autoListen) {
+      window.setTimeout(() => startLiveListening(), 180);
+    }
+  }
+
+  function handleExitTasmi() {
+    resetTasmiMatch();
+    setTasmiActive(false);
+  }
+
+  function handleSkipTasmiWord() {
+    if (matchState.cursor >= pageWords.length) return;
+    const word = pageWords[matchState.cursor];
+    const key = getQcfWordKey(word);
+    const nextState: LiveMatchState = {
+      ...matchState,
+      wordStates: { ...matchState.wordStates, [key]: 'skipped' },
+      skippedCount: matchState.skippedCount + 1,
+      cursor: matchState.cursor + 1,
+      finished: matchState.cursor + 1 >= pageWords.length,
+    };
+    finalMatchRef.current = nextState;
+    setMatchState(nextState);
+  }
+
+  // Stop listening automatically when entire page is completed
+  useEffect(() => {
+    if (tasmiActive && isListening && matchState.finished && pageWords.length > 0) {
+      stopLiveListening();
+    }
+  }, [tasmiActive, isListening, matchState.finished, pageWords.length, stopLiveListening]);
+
+  // Cleanup audio & mic on unmount
+  useEffect(() => {
+    return () => {
+      stopAudio();
+      stopLiveListening();
+    };
+  }, [stopAudio, stopLiveListening]);
+
+  // Navigation helpers
+  const stepPage = useCallback(
+    (delta: number) => {
+      stopAudio();
+      setSelectedAyah(null);
+      setSelectedGharib(null);
+      setRevealedWordKeys(new Set());
+      setRevealedUpToAyah(1);
+      if (tasmiActive) resetTasmiMatch();
+
+      const stepSize = orientation === 'landscape' && !tasmiActive ? 2 : 1;
+      setPageNumber((prev) => {
+        const next = prev + delta * stepSize;
+        return Math.max(1, Math.min(604, next));
+      });
+    },
+    [orientation, resetTasmiMatch, stopAudio, tasmiActive]
+  );
+
+  const handleJumpToPage = useCallback(
+    (targetPage: number, highlightAyah?: { surahNumber: number; numberInSurah: number }) => {
+      const clamped = Math.max(1, Math.min(604, targetPage));
+      stopAudio();
+      setSelectedGharib(null);
+      setRevealedWordKeys(new Set());
+      setRevealedUpToAyah(1);
+      if (tasmiActive) resetTasmiMatch();
+      setPageNumber(clamped);
+      if (highlightAyah) {
+        setSelectedAyah({
+          surahNumber: highlightAyah.surahNumber,
+          ayahNumber: highlightAyah.numberInSurah,
+          surahName:
+            surahNameMap.get(highlightAyah.surahNumber) ||
+            `سورة ${toArabicDigits(highlightAyah.surahNumber)}`,
+          text: '',
+        });
+      } else {
+        setSelectedAyah(null);
+      }
+    },
+    [resetTasmiMatch, stopAudio, surahNameMap, tasmiActive]
+  );
+
+  // Keyboard navigation (RTL: ArrowLeft = Next page, ArrowRight = Prev page)
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (menuOpen || indexOpen || customizeOpen) return;
+      if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
+      if (ev.key === 'ArrowLeft') stepPage(1);
+      else if (ev.key === 'ArrowRight') stepPage(-1);
+      else if (ev.key === 'Escape') {
+        if (tasmiActive) handleExitTasmi();
+        else if (selectedAyah) {
+          stopAudio();
+          setSelectedAyah(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // Auto-flip timer
+  useEffect(() => {
+    if (!autoFlipEnabled || tasmiActive || isPlayingAudio) return;
+    const id = window.setInterval(() => stepPage(1), Math.max(5, autoFlipSeconds) * 1000);
+    return () => window.clearInterval(id);
+  }, [autoFlipEnabled, autoFlipSeconds, isPlayingAudio, stepPage, tasmiActive]);
+
+  // Swipe & two-finger pinch-to-zoom gestures (true vector zoom preserves 100% sharpness & line order)
+  function handleTouchStart(ev: React.TouchEvent) {
+    if (ev.touches.length === 2) {
+      const dx = ev.touches[0].clientX - ev.touches[1].clientX;
+      const dy = ev.touches[0].clientY - ev.touches[1].clientY;
+      pinchStartDist.current = Math.hypot(dx, dy);
+      pinchStartZoom.current = zoom;
+      touchStartX.current = null;
+      touchStartY.current = null;
+      return;
+    }
+    if (zoom > 1.05) return;
+    touchStartX.current = ev.touches[0]?.clientX ?? null;
+    touchStartY.current = ev.touches[0]?.clientY ?? null;
+  }
+
+  function handleTouchMove(ev: React.TouchEvent) {
+    if (ev.touches.length === 2 && pinchStartDist.current) {
+      const dx = ev.touches[0].clientX - ev.touches[1].clientX;
+      const dy = ev.touches[0].clientY - ev.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const next = Math.max(0.85, Math.min(2.6, Number((pinchStartZoom.current * (dist / pinchStartDist.current)).toFixed(2))));
+      setZoom(next);
+    }
+  }
+
+  function handleTouchEnd(ev: React.TouchEvent) {
+    if (ev.touches.length < 2) pinchStartDist.current = null;
+    if (touchStartX.current === null || touchStartY.current === null) return;
+    const dx = (ev.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+    const dy = (ev.changedTouches[0]?.clientY ?? touchStartY.current) - touchStartY.current;
+    touchStartX.current = null;
+    touchStartY.current = null;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      // RTL swipe: drag right -> next page, drag left -> prev page
+      if (dx > 0) stepPage(1);
+      else stepPage(-1);
+    }
+  }
+
+  function handleWheelZoom(ev: React.WheelEvent) {
+    if (ev.ctrlKey || ev.metaKey) {
+      ev.preventDefault();
+      const delta = ev.deltaY < 0 ? 0.15 : -0.15;
+      setZoom((z) => Math.max(0.85, Math.min(2.6, Number((z + delta).toFixed(2)))));
+    }
+  }
+
+  const handleToggleRevealWord = useCallback((wordKey: string) => {
+    setRevealedWordKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(wordKey)) next.delete(wordKey);
+      else next.add(wordKey);
+      return next;
+    });
+  }, []);
+
+  const handlePageLoaded = useCallback((loaded: QcfPageData) => {
+    setLoadedPages((prev) =>
+      prev[loaded.page_number] === loaded ? prev : { ...prev, [loaded.page_number]: loaded }
+    );
+  }, []);
+
+  const handleWordClick = useCallback(
+    (word: QcfWord) => {
+      if (tasmiActive) return;
+      const clicked: SelectedAyahInfo = {
+        surahNumber: word.surah_number,
+        ayahNumber: word.ayah_number,
+        surahName:
+          surahNameMap.get(word.surah_number) || `سورة ${toArabicDigits(word.surah_number)}`,
+        text: getAyahText(word.surah_number, word.ayah_number) || word.text_uthmani,
+      };
+      setSelectedAyah(clicked);
+    },
+    [getAyahText, surahNameMap, tasmiActive]
+  );
+
+  // Paper colors
+  const effectivePageBg = darkMode ? '#0F1816' : mushafCustom.pageBg || '#FBF4E1';
+  const effectiveTextColor = darkMode ? '#EEF3F0' : mushafCustom.textColor || '#161D18';
+  const effectiveMarginBg = darkMode ? '#080F0D' : mushafCustom.marginBg || '#EFE5C8';
+
+  const activeAyahKey = selectedAyah
+    ? `${selectedAyah.surahNumber}:${selectedAyah.ayahNumber}`
+    : tasmiActive && matchState.cursor < pageWords.length && isListening
+    ? pageWords[matchState.cursor].verse_key
+    : undefined;
+
+  const tasmiProgressPct =
+    pageWords.length > 0 ? Math.min(100, Math.round((matchState.cursor / pageWords.length) * 100)) : 0;
+  const tasmiAttempted = matchState.correctCount + matchState.wrongCount + matchState.skippedCount;
+  const tasmiAccuracy =
+    tasmiAttempted > 0 ? Math.round((matchState.correctCount / tasmiAttempted) * 100) : 100;
+
+  const showTopBar = chromeVisible || anyOverlayOpen;
+
+  return (
+    <div
+      dir="rtl"
+      className="fixed inset-0 h-[100dvh] w-screen flex flex-col overflow-hidden select-none transition-colors"
+      style={{ backgroundColor: effectiveMarginBg, color: effectiveTextColor }}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onWheel={handleWheelZoom}
+      onMouseMove={(e) => {
+        // Desktop: hovering near top edge reveals the taskbar; hovering near side edges reveals page arrows
+        if (e.clientY <= 64) {
+          revealChrome(3200);
+        }
+        const nearSide = e.clientX <= 76 || e.clientX >= viewport.w - 76;
+        if (nearSide !== edgesVisible) setEdgesVisible(nearSide);
+      }}
+    >
+      {/* Subtle Top Tap / Hover Strip to Reveal Hidden Taskbar (mobile & desktop) */}
+      {!showTopBar && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            revealChrome(3800);
+          }}
+          aria-label="إظهار شريط الأدوات"
+          className="fixed top-0 inset-x-0 h-8 z-30 flex items-start justify-center pt-1.5 bg-transparent focus:outline-none touch-manipulation"
+        >
+          <span className="w-10 h-1 rounded-full bg-[#B88E3B]/45" />
+        </button>
+      )}
+
+      {/* Auto-Hiding Floating Overlay Top Bar — Never pushes or shrinks the Quran page */}
+      <header
+        className={`fixed top-0 inset-x-0 z-30 flex items-center justify-between gap-2 px-2.5 sm:px-4 pt-2 pb-1.5 transition-[transform,opacity] duration-250 ease-out ${
+          showTopBar
+            ? 'translate-y-0 opacity-100'
+            : '-translate-y-full opacity-0 pointer-events-none'
+        }`}
+      >
+        {/* Right: Single Clean Hierarchical Dropdown Menu Trigger */}
+        <QuranMainMenu
+          open={menuOpen}
+          onToggleOpen={() => setMenuOpen((o) => !o)}
+          onClose={() => setMenuOpen(false)}
+          onOpenIndex={(t) => {
+            setIndexTab(t);
+            setIndexOpen(true);
+          }}
+          onOpenCustomize={() => setCustomizeOpen(true)}
+          onNavigateRoute={onNavigateRoute}
+          onOpenAccount={onOpenAccount}
+          isSignedIn={isSignedIn}
+          accountLabel={accountLabel}
+          orientation={orientation}
+          onChangeOrientation={setOrientation}
+          zoom={zoom}
+          onZoomIn={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+          onZoomOut={() => setZoom((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))))}
+          onZoomReset={() => setZoom(1)}
+          autoFlipEnabled={autoFlipEnabled}
+          autoFlipSeconds={autoFlipSeconds}
+          onToggleAutoFlip={() => setAutoFlipEnabled((v) => !v)}
+          engine={mushafEngine}
+          onChangeEngine={onChangeMushafEngine}
+          custom={mushafCustom}
+          onChangeCustom={onChangeMushafCustom}
+          themeMode={themeMode}
+          onChangeThemeMode={onChangeThemeMode}
+          darkMode={darkMode}
+          isCurrentPageBookmarked={isCurrentPageBookmarked}
+          onToggleCurrentPageBookmark={() =>
+            onTogglePageBookmark(pageNumber, currentSurahName, currentJuz)
+          }
+          reciterId={reciterId}
+          onChangeReciter={onChangeReciter}
+          playbackRate={playbackRate}
+          onChangePlaybackRate={setPlaybackRate}
+          repeatAyah={repeatAyah}
+          onToggleRepeatAyah={() => setRepeatAyah((v) => !v)}
+          isPlayingAudio={isPlayingAudio || audioLoading}
+          onTogglePlayPageAudio={handleTogglePlaySelected}
+          tasmiActive={tasmiActive}
+          strictBlankOnly={strictBlankOnly}
+          onStartTasmi={handleStartTasmi}
+          onExitTasmi={handleExitTasmi}
+          onToggleStrictBlank={() => setStrictBlankOnly((v) => !v)}
+          onOpenFullTasmiStudio={() => onOpenFullTasmi(currentSurahNumber, pageNumber)}
+          revealMode={revealMode}
+          onChangeRevealMode={(m) => {
+            setRevealMode(m);
+            setRevealedUpToAyah(1);
+          }}
+          recallMode={recallMode}
+          onChangeRecallMode={(m) => {
+            setRecallMode(m);
+            setRevealedWordKeys(new Set());
+          }}
+        />
+
+        {/* Center: Subtle Clickable Surah & Page Indicator */}
+        <button
+          type="button"
+          onClick={() => {
+            setIndexTab('surahs');
+            setIndexOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl bg-[var(--bg-surface)]/82 backdrop-blur-md border border-[var(--border-hairline)] text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] transition-colors shadow-sm truncate max-w-[52vw]"
+        >
+          <span className="font-quran text-sm leading-none truncate">{currentSurahName}</span>
+          <span className="opacity-40 hidden sm:inline">·</span>
+          <span className="text-[11px] opacity-80 hidden sm:inline shrink-0">
+            ج {toArabicDigits(currentJuz)}
+          </span>
+          <span className="opacity-45">·</span>
+          <span className="font-mono-num text-[11px] opacity-80 shrink-0">
+            {displayedPages.length === 2
+              ? `${toArabicDigits(displayedPages[0])}–${toArabicDigits(displayedPages[1])}`
+              : `ص ${toArabicDigits(pageNumber)} · ${pageNumber % 2 === 1 ? 'يمين' : 'يسار'}`}
+          </span>
+        </button>
+
+        {/* Left: Minimal Utility Icons (Mushaf Edition Dropdown + Spread Toggle + Day/Night) */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Quick Mushaf Edition Dropdown directly beside the 1/2-page spread toggle */}
+          <div ref={editionMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setEditionMenuOpen((v) => !v)}
+              aria-label="اختيار نسخة المصحف"
+              aria-expanded={editionMenuOpen}
+              title="اختيار نسخة المصحف"
+              className={`inline-flex items-center justify-center gap-0.5 h-9 px-2 rounded-xl border active:scale-95 transition-[background-color,transform] duration-75 shadow-sm touch-manipulation ${
+                editionMenuOpen
+                  ? 'bg-[var(--bg-accent-soft)] border-[#1C5A3C]/50 text-[#1C5A3C] dark:text-[#7FD1A6]'
+                  : 'bg-[var(--bg-surface)]/85 border-[var(--border-hairline)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface)]'
+              }`}
+            >
+              <BookOpen className="w-4 h-4" />
+              <ChevronDown className="w-3 h-3 opacity-70" />
+            </button>
+
+            {editionMenuOpen && (
+              <div
+                role="menu"
+                aria-label="نسخ المصحف"
+                className="absolute left-0 top-[calc(100%+6px)] z-50 w-64 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-strong)] shadow-2xl p-1.5 space-y-0.5 animate-fade-in"
+              >
+                <p className="px-2.5 pt-1 pb-1 text-[11px] font-bold text-[var(--ink-muted)]">
+                  اختر نسخة المصحف
+                </p>
+                {(
+                  [
+                    {
+                      id: 'interactive',
+                      label: 'التفاعلي ١٥ سطراً',
+                      sub: 'ألوان التجويد وغريب القرآن',
+                    },
+                    {
+                      id: 'mutashabihat',
+                      label: 'مصحف المتشابهات',
+                      sub: 'تلوين المتشابه فقط مع مواضعه',
+                    },
+                    {
+                      id: 'qcf-v2',
+                      label: 'مصحف المدينة ١٥ سطراً',
+                      sub: 'خط عثمان طه الأصلي (QCF V2)',
+                    },
+                    {
+                      id: 'maknon-hd',
+                      label: 'مصحف مصوّر HD',
+                      sub: 'صفحات مصوّرة عالية الدقة',
+                    },
+                  ] as { id: MushafEngine; label: string; sub: string }[]
+                ).map((opt) => {
+                  const active =
+                    mushafEngine === opt.id ||
+                    (opt.id === 'maknon-hd' && mushafEngine === 'maknon-std');
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onChangeMushafEngine(opt.id);
+                        setEditionMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-right transition-colors touch-manipulation ${
+                        active
+                          ? 'bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6]'
+                          : 'hover:bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">{opt.label}</p>
+                        <p className="text-[10.5px] text-[var(--ink-muted)] truncate">{opt.sub}</p>
+                      </div>
+                      {active && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setUserPinnedOrientation(true);
+              setOrientation((o) => (o === 'landscape' ? 'portrait' : 'landscape'));
+            }}
+            aria-label={orientation === 'landscape' ? 'عرض صفحة واحدة' : 'عرض صفحتين متجاورتين'}
+            title={orientation === 'landscape' ? 'صفحة واحدة' : 'صفحتان متجاورتان'}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-[background-color,transform] duration-75 shadow-sm touch-manipulation"
+          >
+            {orientation === 'landscape' ? (
+              <RectangleVertical className="w-4 h-4" />
+            ) : (
+              <Columns2 className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleNativeFullscreen}
+            aria-label={isNativeFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
+            title={isNativeFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-[background-color,transform] duration-75 shadow-sm touch-manipulation"
+          >
+            {isNativeFullscreen ? (
+              <Minimize2 className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleDarkMode}
+            aria-label={darkMode ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'}
+            title={darkMode ? 'الوضع النهاري' : 'الوضع الليلي'}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-[background-color,transform] duration-75 shadow-sm touch-manipulation"
+          >
+            {darkMode ? (
+              <Sun className="w-4 h-4 text-[#E5C57B]" />
+            ) : (
+              <Moon className="w-4 h-4 text-[#1C5A3C]" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Fullscreen Mushaf Canvas — Fills 100dvh edge-to-edge; tap margin/empty area to toggle taskbar */}
+      <main
+        onClick={() => {
+          if (anyOverlayOpen) return;
+          if (chromeVisible) setChromeVisible(false);
+          else revealChrome(3500);
+        }}
+        className="relative flex-1 min-h-0 h-full w-full overflow-auto flex items-start justify-start sm:justify-center px-0.5 sm:px-2 pb-2 pt-0.5"
+      >
+        {/* Subtle Desktop Edge Page Arrows (appear only when hovering near sides or when taskbar is shown) */}
+        <button
+          type="button"
+          disabled={pageNumber <= 1}
+          onClick={(e) => {
+            e.stopPropagation();
+            stepPage(-1);
+          }}
+          aria-label="الصفحة السابقة"
+          className={`hidden md:flex fixed right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-14 items-center justify-center rounded-xl bg-[var(--bg-surface)]/85 hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--ink-primary)] shadow-md disabled:opacity-0 transition-[background-color,opacity,transform] duration-200 active:scale-95 touch-manipulation ${
+            showTopBar || edgesVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <ChevronRight className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          disabled={pageNumber >= 604}
+          onClick={(e) => {
+            e.stopPropagation();
+            stepPage(1);
+          }}
+          aria-label="الصفحة التالية"
+          className={`hidden md:flex fixed left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-14 items-center justify-center rounded-xl bg-[var(--bg-surface)]/85 hover:bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[var(--ink-primary)] shadow-md disabled:opacity-0 transition-[background-color,opacity,transform] duration-200 active:scale-95 touch-manipulation ${
+            showTopBar || edgesVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+
+        {/* True Vector-Zoomable Page: proportional to zoom level on rotation — never squeezed to fit viewport height */}
+        <div
+          className="mx-auto shrink-0 flex flex-col items-center my-0"
+          style={(() => {
+            const baseWidth =
+              displayedPages.length === 2
+                ? Math.min(1440, Math.max(640, viewport.w - 16))
+                : isPhoneLandscape
+                ? Math.max(480, viewport.w - 8)
+                : Math.min(920, Math.max(320, viewport.w - 8));
+            const targetWidth = Math.round(baseWidth * zoom);
+            return {
+              width: `${targetWidth}px`,
+              maxWidth: 'none',
+            };
+          })()}
+        >
+          <div
+            className={`w-full grid gap-1 sm:gap-2.5 ${
+              displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
+            {displayedPages.map((pNum, idx) =>
+              mushafEngine === 'maknon-hd' || mushafEngine === 'maknon-std' ? (
+                <div
+                  key={pNum}
+                  onClick={() => {
+                    const firstAyah = loadedPages[pNum]?.lines
+                      .flatMap((l) => l.words)
+                      .find((w) => w.char_type_name === 'word');
+                    if (firstAyah) handleWordClick(firstAyah);
+                  }}
+                  className="relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 flex items-center justify-center p-1 cursor-pointer"
+                  style={{ backgroundColor: effectivePageBg }}
+                >
+                  <img
+                    src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
+                    alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
+                    style={
+                      darkMode
+                        ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
+                        : undefined
+                    }
+                    className="w-full h-full object-contain select-none"
+                  />
+                </div>
+              ) : (
+                <QcfMadinahPage
+                  key={pNum}
+                  pageNumber={pNum}
+                  allSurahs={allSurahs}
+                  pageBg={effectivePageBg}
+                  textColor={effectiveTextColor}
+                  highlightColor={mushafCustom.highlightColor}
+                  bookmarkColor={mushafCustom.bookmarkColor}
+                  darkMode={darkMode}
+                  activeAyahKey={activeAyahKey}
+                  tasmiMode={tasmiActive && !peekAll && pNum === pageNumber}
+                  strictBlankMarkersOnly={tasmiActive && strictBlankOnly}
+                  wordStates={tasmiActive && pNum === pageNumber ? matchState.wordStates : undefined}
+                  onPageLoaded={handlePageLoaded}
+                  onChangePage={(p) => handleJumpToPage(p)}
+                  mutashabihatMode={!tasmiActive && mushafEngine === 'mutashabihat'}
+                  showTajweedColors={
+                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightTajweed
+                  }
+                  highlightGharib={
+                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightGharib
+                  }
+                  highlightAllahName={
+                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightAllahName
+                  }
+                  showLegend={false}
+                  revealMode={!tasmiActive ? revealMode : 'all'}
+                  revealedUpToIndex={revealedUpToAyah}
+                  recallMode={!tasmiActive ? recallMode : 'full'}
+                  revealedWordKeys={revealedWordKeys}
+                  onToggleRevealWord={handleToggleRevealWord}
+                  onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
+                  spreadSide={
+                    displayedPages.length === 2 ? (idx === 0 ? 'right' : 'left') : 'single'
+                  }
+                  onSelectWord={handleWordClick}
+                />
+              )
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* Inline Gharib Word Meaning Popover */}
+      {selectedGharib && !tasmiActive && (
+        <div
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 w-[92vw] max-w-md rounded-2xl bg-[var(--bg-surface)] border border-[#B88E3B]/60 shadow-2xl p-4 flex items-start justify-between gap-3 animate-fade-in"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="space-y-0.5">
+            <p className="text-[11px] font-bold text-[#9E5210] dark:text-[#F4C276]">
+              معنى من غريب القرآن الكريم
+            </p>
+            <p className="font-quran text-2xl text-[var(--ink-primary)] leading-snug">
+              {selectedGharib.entry.word}
+            </p>
+            <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
+              {selectedGharib.entry.meaning}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedGharib(null)}
+            aria-label="إغلاق"
+            className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* CONTEXTUAL FLOATING BAR 1: Ayah Interactive Actions (تشغيل · حفظ · تفسير · ربط · متشابه) */}
+      {selectedAyah && !tasmiActive && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(95vw,560px)] rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 space-y-2 animate-fade-in">
+          {/* Top Row: Ayah Info + Prev/Next + Bookmark + Close */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
+                {selectedAyah.surahName} · آية {toArabicDigits(selectedAyah.ayahNumber)}
+              </p>
+              <p className="text-[11px] text-[var(--ink-muted)] truncate">
+                {ayahActionToast || audioError || `${selectedReciter.shortName} · ${playbackRate}×`}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleStepAyah(-1)}
+                aria-label="الآية السابقة"
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepAyah(1)}
+                aria-label="الآية التالية"
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const key = `${selectedAyah.surahNumber}:${selectedAyah.ayahNumber}`;
+                  void copyVerifiedAyah(selectedAyah.surahNumber, selectedAyah.ayahNumber)
+                    .then(() => {
+                      setAyahCopiedKey(key);
+                      setAyahActionToast('تم نسخ الآية مع اسم السورة والرقم');
+                      setTimeout(() => {
+                        setAyahCopiedKey('');
+                        setAyahActionToast('');
+                      }, 2200);
+                    })
+                    .catch(() => {
+                      setAyahActionToast('تعذر نسخ الآية حالياً');
+                      setTimeout(() => setAyahActionToast(''), 2200);
+                    });
+                }}
+                aria-label="نسخ الآية"
+                title="نسخ الآية"
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                {ayahCopiedKey === `${selectedAyah.surahNumber}:${selectedAyah.ayahNumber}` ? (
+                  <Check className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void shareVerifiedAyah(selectedAyah.surahNumber, selectedAyah.ayahNumber)
+                    .then((outcome) => {
+                      if (outcome === 'copied') {
+                        setAyahActionToast('تم نسخ الآية للمشاركة');
+                        setTimeout(() => setAyahActionToast(''), 2200);
+                      } else if (outcome === 'shared-card' || outcome === 'shared-text') {
+                        setAyahActionToast('تمت المشاركة بنجاح');
+                        setTimeout(() => setAyahActionToast(''), 2200);
+                      }
+                    })
+                    .catch(() => {
+                      setAyahActionToast('تعذرت المشاركة حالياً');
+                      setTimeout(() => setAyahActionToast(''), 2200);
+                    });
+                }}
+                aria-label="مشاركة الآية"
+                title="مشاركة الآية"
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleAyahBookmark(
+                    selectedAyah.surahNumber,
+                    selectedAyah.surahName,
+                    selectedAyah.ayahNumber,
+                    selectedAyah.text || getAyahText(selectedAyah.surahNumber, selectedAyah.ayahNumber)
+                  )
+                }
+                aria-label="وضع علامة مرجعية للآية"
+                title={isSelectedAyahBookmarked ? 'إزالة العلامة' : 'علامة مرجعية'}
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <Bookmark
+                  className="w-4 h-4 text-[#B88E3B]"
+                  fill={isSelectedAyahBookmarked ? '#B88E3B' : 'none'}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAudio();
+                  setAyahSheetOpen(false);
+                  setSelectedAyah(null);
+                }}
+                aria-label="إغلاق شريط الآية"
+                className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Action Row: تشغيل · حفظ · تفسير · ربط · متشابه */}
+          <div className="grid grid-cols-5 gap-1.5">
+            <button
+              type="button"
+              onClick={handleTogglePlaySelected}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl bg-[#1C5A3C] text-white text-[11px] font-bold hover:bg-[#15452E] active:scale-[0.97] transition-[background-color,transform] shadow-sm touch-manipulation"
+            >
+              {audioLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : isPlayingAudio ? (
+                <Pause className="w-4 h-4" />
+              ) : (
+                <Play className="w-4 h-4" />
+              )}
+              <span>{isPlayingAudio ? 'إيقاف' : 'تشغيل'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleStartTasmi(true)}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl bg-[var(--bg-brass-soft)] text-[#9C762F] dark:text-[#E8C57B] text-[11px] font-bold hover:opacity-90 active:scale-[0.97] transition-[opacity,transform] touch-manipulation"
+            >
+              <Mic className="w-4 h-4" />
+              <span>حفظ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAyahSheetTab('tafsir');
+                setAyahSheetOpen(true);
+              }}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-[11px] font-semibold hover:bg-[var(--bg-accent-soft)] active:scale-[0.97] transition-[background-color,transform] touch-manipulation"
+            >
+              <BookOpenText className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+              <span>تفسير</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAyahSheetTab('link');
+                setAyahSheetOpen(true);
+              }}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-[11px] font-semibold hover:bg-[var(--bg-accent-soft)] active:scale-[0.97] transition-[background-color,transform] touch-manipulation"
+            >
+              <GitBranch className="w-4 h-4 text-[#2A4E94] dark:text-[#91B4FF]" />
+              <span>ربط</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAyahSheetTab('mutashabihat');
+                setAyahSheetOpen(true);
+              }}
+              className="flex flex-col items-center justify-center gap-0.5 min-h-[48px] rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-primary)] text-[11px] font-semibold hover:bg-[var(--bg-accent-soft)] active:scale-[0.97] transition-[background-color,transform] touch-manipulation"
+            >
+              <Layers className="w-4 h-4 text-[#0B646F] dark:text-[#6FE0EC]" />
+              <span>متشابه</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* CONTEXTUAL FLOATING BAR 2: Live Blank-Page Tasmi Play / Stop Bar */}
+      {tasmiActive && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(95vw,600px)] flex flex-col gap-2 animate-fade-in">
+          {(interimText || tasmiError || matchState.finished) && (
+            <div className="mx-auto max-w-full rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-hairline)] shadow-lg px-3.5 py-2 text-xs text-center">
+              {tasmiError ? (
+                <span className="text-[#A62E2E] dark:text-[#F88A8A] font-medium">{tasmiError}</span>
+              ) : matchState.finished ? (
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <span className="font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">
+                    أتممت الصفحة · الدقة {toArabicDigits(tasmiAccuracy)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenFullTasmi(currentSurahNumber, pageNumber)}
+                    className="underline font-semibold text-[#9C762F] dark:text-[#E8C57B]"
+                  >
+                    عرض التصحيح المفصّل
+                  </button>
+                </div>
+              ) : (
+                <span className="text-[var(--ink-secondary)] font-quran text-base leading-snug">
+                  {interimText}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={isListening ? stopLiveListening : startLiveListening}
+                aria-label={isListening ? 'إيقاف التسميع' : 'تشغيل التسميع الحي'}
+                className={`inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl font-bold text-xs sm:text-sm shrink-0 transition-colors shadow-sm ${
+                  isListening
+                    ? 'bg-[#A62E2E] text-white hover:bg-[#8E2525]'
+                    : 'bg-[#1C5A3C] text-white hover:bg-[#15452E]'
+                }`}
+              >
+                {isListening ? (
+                  <>
+                    <Square className="w-4 h-4 fill-current" />
+                    <span>إيقاف</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-4 h-4" />
+                    <span>تشغيل التسميع</span>
+                  </>
+                )}
+              </button>
+
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
+                  {isListening ? 'جارٍ الاستماع...' : 'صفحة التسميع الفارغة'}
+                </p>
+                <p className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
+                  {matchState.cursor}/{pageWords.length} كلمة · {tasmiProgressPct}% · دقة {tasmiAccuracy}%
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPeekAll((v) => !v)}
+                aria-label={peekAll ? 'إخفاء الصفحة' : 'كشف الصفحة'}
+                title={peekAll ? 'إخفاء' : 'كشف'}
+                className="w-9 h-9 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                {peekAll ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleSkipTasmiWord}
+                aria-label="تخطي الكلمة الحالية"
+                title="تخطي"
+                className="w-9 h-9 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={resetTasmiMatch}
+                aria-label="إعادة التسميع"
+                title="إعادة"
+                className="w-9 h-9 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleExitTasmi}
+                aria-label="إغلاق التسميع والعودة للمصحف"
+                title="إغلاق التسميع"
+                className="w-9 h-9 rounded-lg bg-[#FDEAEA] dark:bg-[#3A1B1B] text-[#A62E2E] dark:text-[#F88A8A] flex items-center justify-center hover:opacity-90"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONTEXTUAL FLOATING BAR 3: Sequential Ayah Reveal Bar */}
+      {!tasmiActive && !selectedAyah && revealMode === 'sequential' && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 rounded-2xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl px-3 py-2 flex items-center gap-2 animate-fade-in">
+          <button
+            type="button"
+            onClick={() =>
+              setRevealedUpToAyah((v) => Math.min(Math.max(1, pageAyahList.length), v + 1))
+            }
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#1C5A3C] text-white text-xs font-bold"
+          >
+            إظهار الآية التالية ({toArabicDigits(Math.min(revealedUpToAyah, pageAyahList.length))}/
+            {toArabicDigits(Math.max(1, pageAyahList.length))})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRevealMode('all');
+              setRevealedUpToAyah(1);
+            }}
+            className="min-h-[38px] px-3 rounded-xl bg-[var(--bg-subtle)] text-xs font-medium"
+          >
+            إظهار الكل
+          </button>
+        </div>
+      )}
+
+      {/* CONTEXTUAL FLOATING BAR 4: Active Recall Masking Bar */}
+      {!tasmiActive && !selectedAyah && recallMode !== 'full' && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 rounded-2xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-strong)] shadow-xl px-3 py-2 flex items-center gap-2 animate-fade-in">
+          <span className="text-xs font-medium text-[var(--ink-secondary)] px-1">
+            اضغط على الكلمة لكشفها
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (revealedWordKeys.size > 0) setRevealedWordKeys(new Set());
+              else setRevealedWordKeys(new Set(pageWords.map((w) => getQcfWordKey(w))));
+            }}
+            className="min-h-[36px] px-3 rounded-xl bg-[#1C5A3C] text-white text-xs font-bold"
+          >
+            {revealedWordKeys.size > 0 ? 'إخفاء' : 'كشف الكل'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRecallMode('full');
+              setRevealedWordKeys(new Set());
+            }}
+            className="min-h-[36px] px-3 rounded-xl bg-[var(--bg-subtle)] text-xs font-medium"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
+
+      {/* Compact Floating Vector Zoom Controls (appears automatically whenever zoom !== 1) */}
+      {Math.abs(zoom - 1) > 0.01 && (
+        <div className="fixed top-14 left-3 z-30 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/95 border border-[var(--border-strong)] shadow-lg px-2 py-1 text-xs animate-fade-in">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))))}
+            aria-label="تصغير الصفحة"
+            className="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center touch-manipulation active:scale-95"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            title="إعادة الحجم ١٠٠٪"
+            className="min-w-[44px] text-center font-mono-num font-bold text-[11px] touch-manipulation"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.15).toFixed(2))))}
+            aria-label="تكبير الصفحة"
+            className="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center touch-manipulation active:scale-95"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Index / Search / Surah Info / Bookmarks Drawer */}
+      <MushafIndexDrawer
+        open={indexOpen}
+        initialTab={indexTab}
+        onClose={() => setIndexOpen(false)}
+        allSurahs={allSurahs}
+        currentPage={pageNumber}
+        currentSurahNumber={currentSurahNumber}
+        currentSurahName={currentSurahName}
+        pageBookmarks={pageBookmarks}
+        ayahBookmarks={ayahBookmarks}
+        onJumpToPage={handleJumpToPage}
+        onDeletePageBookmark={onDeletePageBookmark}
+        onDeleteAyahBookmark={onDeleteAyahBookmark}
+      />
+
+      {/* Full Appearance / Paper / Tajweed Customization Drawer */}
+      <MushafCustomizeDrawer
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        engine={mushafEngine}
+        onChangeEngine={onChangeMushafEngine}
+        themeMode={themeMode}
+        onChangeThemeMode={onChangeThemeMode}
+        custom={mushafCustom}
+        onChangeCustom={onChangeMushafCustom}
+        autoFlipEnabled={autoFlipEnabled}
+        autoFlipSeconds={autoFlipSeconds}
+        onToggleAutoFlip={() => setAutoFlipEnabled((v) => !v)}
+        onChangeAutoFlipSeconds={setAutoFlipSeconds}
+        locale={locale}
+        onChangeLocale={onChangeLocale}
+      />
+      {/* In-Place Selected Ayah Sheet: تفسير · ربط · متشابه */}
+      {selectedAyah && (
+        <AyahActionSheet
+          open={ayahSheetOpen}
+          tab={ayahSheetTab}
+          onChangeTab={setAyahSheetTab}
+          onClose={() => setAyahSheetOpen(false)}
+          surahNumber={selectedAyah.surahNumber}
+          surahName={selectedAyah.surahName}
+          surahTotalAyahs={
+            allSurahs.find((s) => s.number === selectedAyah.surahNumber)?.numberOfAyahs || 286
+          }
+          ayahNumber={selectedAyah.ayahNumber}
+          ayahText={
+            selectedAyah.text || getAyahText(selectedAyah.surahNumber, selectedAyah.ayahNumber)
+          }
+          pageNumber={pageNumber}
+          audience={audience}
+          darkMode={darkMode}
+          onJumpToPage={(targetPage, highlightAyah) =>
+            handleJumpToPage(targetPage, highlightAyah)
+          }
+          onOpenMutashabihatEdition={() => onChangeMushafEngine('mutashabihat')}
+        />
+      )}
+    </div>
+  );
+}

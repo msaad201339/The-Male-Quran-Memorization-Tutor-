@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner preferences and memorization summary counters (strictly no PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "audience": { "type": "string", "enum": ["kids", "adults"] },
+        "dailyGoalAyahs": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "lastActiveDate": { "type": "string", "maxLength": 20 },
+        "totalMemorizedAyahs": { "type": "integer" },
+        "totalRecitations": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "audience",
+        "dailyGoalAyahs",
+        "streakDays",
+        "lastActiveDate",
+        "totalMemorizedAyahs",
+        "totalRecitations",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SurahProgress": {
+      "title": "SurahProgress",
+      "description": "SM-2 spaced repetition state per Surah for a learner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "integer" },
+        "surahName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "memorizedAyahs": { "type": "integer" },
+        "totalAyahs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["new", "learning", "review", "mastered"] },
+        "easeFactor": { "type": "number" },
+        "intervalDays": { "type": "integer" },
+        "repetitions": { "type": "integer" },
+        "nextReviewDate": { "type": "string", "maxLength": 20 },
+        "lastAccuracy": { "type": "integer" },
+        "bestAccuracy": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "surahNumber",
+        "surahName",
+        "memorizedAyahs",
+        "totalAyahs",
+        "status",
+        "easeFactor",
+        "intervalDays",
+        "repetitions",
+        "nextReviewDate",
+        "lastAccuracy",
+        "bestAccuracy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecitationRecord": {
+      "title": "RecitationRecord",
+      "description": "Saved Tasmi' evaluation record and Muhaffiz summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "integer" },
+        "surahName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ayahRange": { "type": "string", "maxLength": 40 },
+        "accuracy": { "type": "integer" },
+        "sm2Quality": { "type": "integer" },
+        "overallRating": { "type": "string", "maxLength": 60 },
+        "inputMode": { "type": "string", "enum": ["audio", "text"] },
+        "transcriptExcerpt": { "type": "string", "maxLength": 240 },
+        "teacherSummary": { "type": "string", "maxLength": 400 },
+        "mistakesCount": { "type": "integer" },
+        "audience": { "type": "string", "enum": ["kids", "adults"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "surahNumber",
+        "surahName",
+        "ayahRange",
+        "accuracy",
+        "sm2Quality",
+        "overallRating",
+        "inputMode",
+        "transcriptExcerpt",
+        "teacherSummary",
+        "mistakesCount",
+        "audience",
+        "createdAt"
+      ]
+    },
+    "BookmarkRecord": {
+      "title": "BookmarkRecord",
+      "description": "Saved ayah bookmark and personal reflection note.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "integer" },
+        "surahName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ayahNumber": { "type": "integer" },
+        "ayahText": { "type": "string", "maxLength": 800 },
+        "personalNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "surahNumber",
+        "surahName",
+        "ayahNumber",
+        "ayahText",
+        "personalNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user memorization profile and preferences (owner-only)."
+    },
+    "/users/{userId}/progress/{surahId}": {
+      "schema": { "$ref": "#/entities/SurahProgress" },
+      "description": "Per-surah SM-2 spaced repetition state."
+    },
+    "/users/{userId}/recitations/{recitationId}": {
+      "schema": { "$ref": "#/entities/RecitationRecord" },
+      "description": "Append-only recitation evaluation history."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/BookmarkRecord" },
+      "description": "User-saved ayah bookmarks and personal reflections."
+    }
+  }
+}
