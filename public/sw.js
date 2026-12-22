@@ -1,5 +1,5 @@
-const PRECACHE_NAME = 'muhaffiz-precache-v1';
-const RUNTIME_NAME = 'muhaffiz-runtime-v2';
+const PRECACHE_NAME = 'muhaffiz-precache-v2';
+const RUNTIME_NAME = 'muhaffiz-runtime-v3';
 
 const PRECACHE_URLS = [
   '/',
@@ -12,6 +12,7 @@ const PRECACHE_URLS = [
   '/apple-touch-icon.png',
   '/data/quran-uthmani.json',
   '/data/manifest.json',
+  '/data/khareetat-alrabt.json',
 ];
 
 const TANZIL_BISMILLAH_RE = /^بّ?ِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ\s+/;
@@ -281,8 +282,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Precached verified local Quran JSON & manifest: Cache-First
-  if (url.pathname === '/data/quran-uthmani.json' || url.pathname === '/data/manifest.json') {
+  // 1. Precached verified local Quran JSON, manifest & Khareetat Alrabt dataset: Cache-First
+  if (
+    url.pathname === '/data/quran-uthmani.json' ||
+    url.pathname === '/data/manifest.json' ||
+    url.pathname === '/data/khareetat-alrabt.json'
+  ) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;
@@ -407,3 +412,75 @@ self.addEventListener('fetch', (event) => {
     })
   );
 });
+
+// ---------------------------------------------------------------------------
+// Gentle Reading & Dhikr Device Notifications (when app is closed / background)
+// ---------------------------------------------------------------------------
+const SW_VIRTUE_REMINDERS = [
+  {
+    title: 'تذكير بقراءة القرآن وفضله',
+    body: 'اقرؤوا القرآن فإنه يأتي يوم القيامة شفيعاً لأصحابه — خصّص دقائق لوردك اليوم.',
+  },
+  {
+    title: 'من قرأ حرفاً من كتاب الله',
+    body: 'فله به حسنة والحسنة بعشر أمثالها — افتح المصحف وتلُ ولو صفحة يسيرة.',
+  },
+  {
+    title: 'خيركم من تعلّم القرآن وعلّمه',
+    body: 'مضى وقت منذ آخر قراءة، جدّد صلتك بكتاب الله واطمئن بذكره.',
+  },
+];
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow('/');
+      }
+      return undefined;
+    })
+  );
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'rattil-daily-reminder') {
+    const pick = SW_VIRTUE_REMINDERS[Math.floor(Date.now() / 86400000) % SW_VIRTUE_REMINDERS.length];
+    event.waitUntil(
+      self.registration.showNotification(pick.title, {
+        body: pick.body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: 'rattil-daily-quran-reminder',
+        dir: 'rtl',
+        lang: 'ar',
+        renotify: false,
+      })
+    );
+  }
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || data.type !== 'SHOW_DEVICE_NOTIFICATION') return;
+  const title = typeof data.title === 'string' ? data.title : 'تذكير بقراءة القرآن';
+  const body = typeof data.body === 'string' ? data.body : '';
+  const tag = typeof data.tag === 'string' ? data.tag : 'rattil-reminder';
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      tag,
+      dir: 'rtl',
+      lang: 'ar',
+      renotify: true,
+    })
+  );
+});
+

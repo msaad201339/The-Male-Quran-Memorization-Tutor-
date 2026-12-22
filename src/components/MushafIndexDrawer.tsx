@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Bookmark,
+  Download,
   History,
   Info,
   ListOrdered,
@@ -32,6 +33,13 @@ import {
   SURAH_INFO_PROMPT_VERSION,
 } from '../lib/aiCache';
 import { getAllRukusFromJson, type RukuEntry } from '../lib/localQuran';
+import {
+  getLocalSurahInfoSync,
+  getOriginBadgeText,
+  loadKhareetatAlrabt,
+  type LocalSurahInfoBundle,
+} from '../lib/khareetatAlrabt';
+import { RabtaExportModal } from './RabtaExportModal';
 
 export type IndexDrawerTab = 'surahs' | 'juz' | 'ruku' | 'pages' | 'search' | 'info';
 
@@ -92,10 +100,23 @@ export function MushafIndexDrawer({
   const [rukus, setRukus] = useState<RukuEntry[]>([]);
   const [rukuFilter, setRukuFilter] = useState('');
   const [rukuLoading, setRukuLoading] = useState(false);
+  const [localInfoReady, setLocalInfoReady] = useState(false);
+  const [rabtaExportOpen, setRabtaExportOpen] = useState(false);
 
   useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open || localInfoReady) return;
+    let cancelled = false;
+    void loadKhareetatAlrabt().then((ds) => {
+      if (!cancelled && ds) setLocalInfoReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, localInfoReady]);
 
   useEffect(() => {
     if (!open || rukus.length > 0) return;
@@ -233,6 +254,11 @@ export function MushafIndexDrawer({
     [rukus, currentSurahNumber]
   );
 
+  const localSurahBundle: LocalSurahInfoBundle | null = useMemo(() => {
+    if (!localInfoReady) return null;
+    return getLocalSurahInfoSync(currentSurahNumber);
+  }, [localInfoReady, currentSurahNumber]);
+
   if (!open) return null;
 
   const tabs: { id: IndexDrawerTab; label: string; icon: typeof BookOpen }[] = [
@@ -245,6 +271,8 @@ export function MushafIndexDrawer({
   ];
 
   const loadedInfo = infoCache[currentSurahNumber];
+  const displayedInfo = loadedInfo || localSurahBundle?.info || null;
+  const showingLocalInfo = !loadedInfo && Boolean(localSurahBundle);
   const staticReason = STATIC_SURAH_REASONS[currentSurahNumber];
   const revOrder = SURAH_REVELATION_ORDER[currentSurahNumber];
 
@@ -721,42 +749,61 @@ export function MushafIndexDrawer({
                   </div>
                 </div>
 
-                {(loadedInfo?.reasonForName || staticReason) && (
+                {(displayedInfo?.reasonForName || staticReason) && (
                   <div className="text-xs leading-relaxed space-y-1">
                     <p className="font-bold text-[var(--ink-primary)]">سبب التسمية:</p>
                     <p className="text-[var(--ink-secondary)]">
-                      {loadedInfo?.reasonForName || staticReason}
+                      {displayedInfo?.reasonForName || staticReason}
                     </p>
                   </div>
                 )}
 
-                {loadedInfo && (
+                {displayedInfo && (
                   <>
-                    <p className="text-[11px] font-medium text-[var(--ink-muted)] px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
-                      {AI_GENERATED_LABEL}
-                    </p>
-                    <div className="text-xs leading-relaxed space-y-1">
-                      <p className="font-bold text-[var(--ink-primary)]">سياق النزول:</p>
-                      <p className="text-[var(--ink-secondary)]">{loadedInfo.revelationContext}</p>
+                    <div className="space-y-1.5 text-[11px] font-medium text-[var(--ink-muted)] px-2.5 py-2 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                      <p>{AI_GENERATED_LABEL}</p>
+                      {showingLocalInfo && localSurahBundle && (
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] font-semibold">
+                          جاهز محليًا · {getOriginBadgeText(localSurahBundle.origin)}
+                        </span>
+                      )}
                     </div>
-                    {loadedInfo.mainThemes.length > 0 && (
-                      <div className="text-xs space-y-1">
+                    {displayedInfo.revelationContext && (
+                      <div className="text-xs leading-relaxed space-y-1">
+                        <p className="font-bold text-[var(--ink-primary)]">سياق النزول:</p>
+                        <p className="text-[var(--ink-secondary)] whitespace-pre-line">
+                          {displayedInfo.revelationContext}
+                        </p>
+                      </div>
+                    )}
+                    {displayedInfo.mainThemes.length > 0 && (
+                      <div className="text-xs space-y-1.5">
                         <p className="font-bold text-[var(--ink-primary)]">المحاور الرئيسية:</p>
-                        <ul className="list-disc pr-4 space-y-0.5 text-[var(--ink-secondary)]">
-                          {loadedInfo.mainThemes.map((t) => (
+                        <ul className="list-disc pr-4 space-y-1 text-[var(--ink-secondary)] leading-relaxed">
+                          {displayedInfo.mainThemes.map((t) => (
                             <li key={t}>{t}</li>
                           ))}
                         </ul>
                       </div>
                     )}
-                    <div className="text-xs leading-relaxed space-y-1">
-                      <p className="font-bold text-[var(--ink-primary)]">فائدة وفضيلة:</p>
-                      <p className="text-[var(--ink-secondary)]">{loadedInfo.virtueOrNote}</p>
-                    </div>
+                    {displayedInfo.virtueOrNote && (
+                      <div className="text-xs leading-relaxed space-y-1 rounded-xl bg-[var(--bg-accent-soft)]/55 p-3 border border-[#1C5A3C]/15">
+                        <p className="font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">فائدة وفضيلة:</p>
+                        <p className="text-[var(--ink-primary)] whitespace-pre-line">
+                          {displayedInfo.virtueOrNote}
+                        </p>
+                      </div>
+                    )}
+                    {showingLocalInfo && localSurahBundle && localSurahBundle.refs.length > 0 && (
+                      <p className="text-[11px] text-[var(--ink-muted)] leading-relaxed">
+                        <span className="font-semibold text-[var(--ink-secondary)]">المراجع: </span>
+                        {localSurahBundle.refs.join(' · ')}
+                      </p>
+                    )}
                   </>
                 )}
 
-                {infoError && !loadedInfo && (
+                {infoError && !displayedInfo && (
                   <div className="space-y-1.5 rounded-xl bg-[var(--bg-subtle)] p-3 border border-[var(--border-hairline)]">
                     <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{infoError}</p>
                     <button
@@ -785,11 +832,24 @@ export function MushafIndexDrawer({
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4" />
-                        <span>عرض البطاقة التفصيلية للسورة (سبب التسمية والنزول والمحاور)</span>
+                        <span>
+                          {displayedInfo
+                            ? 'توليد بطاقة إضافية عبر الذكاء الاصطناعي'
+                            : 'عرض البطاقة التفصيلية للسورة (سبب التسمية والنزول والمحاور)'}
+                        </span>
                       </>
                     )}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setRabtaExportOpen(true)}
+                  className="w-full inline-flex items-center justify-center gap-2 min-h-[40px] rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-accent-soft)] transition-colors"
+                >
+                  <Download className="w-4 h-4 text-[#2B579A] dark:text-[#7FB2F0]" />
+                  <span>تحميل خريطة الربط (Word / PDF)</span>
+                </button>
               </section>
 
               {/* Mushaf Isnad, Dabt Terminology & Tanbihat */}
@@ -826,6 +886,15 @@ export function MushafIndexDrawer({
           )}
         </div>
       </aside>
+
+      <RabtaExportModal
+        open={rabtaExportOpen}
+        onClose={() => setRabtaExportOpen(false)}
+        defaultScope="surah"
+        surahNumber={currentSurahNumber}
+        surahName={currentSurahName}
+        pageNumber={currentPage}
+      />
     </div>
   );
 }

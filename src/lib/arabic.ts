@@ -1,4 +1,4 @@
-import type { AlignedWord } from '../types/quran';
+import type { AlignedWord, TasmiLevel } from '../types/quran';
 
 /**
  * Normalize Arabic Quranic text for fair recitation comparison.
@@ -24,6 +24,38 @@ export function normalizeArabic(text: string): string {
     .replace(/[^\u0621-\u064A\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Returns true if the word includes any core Arabic diacritic (harakah / shaddah / sukun / tanween).
+ */
+export function hasArabicDiacritics(word: string): boolean {
+  return /[\u064B-\u0652]/.test(word);
+}
+
+/**
+ * Extract canonical sequence of core Arabic diacritics (fatha, damma, kasra, tanween, shaddah, sukun)
+ * ignoring Uthmani pause signs, tatweel, and superscript ornaments so tashkeel comparison stays accurate.
+ */
+export function extractCoreTashkeel(word: string): string {
+  const cleaned = word
+    .replace(/\u0640/g, '')
+    .replace(/[\u0610-\u061A\u0653-\u065F\u06D6-\u06ED\u0670]/g, '');
+  // Keep only core harakat + shaddah + sukun + tanween, canonicalizing order when shaddah + vowel appear
+  const chars: string[] = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (ch >= '\u064B' && ch <= '\u0652') {
+      // If shaddah precedes/follows vowel, canonicalize as vowel + shaddah or shaddah + vowel consistently
+      if (ch === '\u0651' && chars.length > 0 && chars[chars.length - 1] !== '\u0651') {
+        const last = chars.pop()!;
+        chars.push('\u0651', last);
+      } else {
+        chars.push(ch);
+      }
+    }
+  }
+  return chars.join('');
 }
 
 export function tokenizeArabicWords(text: string): string[] {
@@ -99,26 +131,102 @@ export function isWordMatch(normExpected: string, normSpoken: string): boolean {
 }
 
 /**
- * Deterministic sequence alignment (edit-distance backtracking) comparing expected Quran words
- * against spoken/typed recitation words.
+ * Compare an expected Quranic word against a spoken/typed word according to the chosen Tasmi level:
+ * - 'beginner': forgiving word match (ignores tashkeel & accepts minor phonetic/STT slips as achievement)
+ * - 'intermediate': strict consonant match + verifies core tashkeel whenever the input has diacritics
+ * - 'pro': strict consonant + hamza match + strict tashkeel (shaddah, tanween, vowels) whenever present
  */
-export function alignRecitationWords(expectedText: string, spokenText: string): {
+export function compareArabicWords(
+  expectedRaw: string,
+  spokenRaw: string,
+  level: TasmiLevel = 'intermediate'
+): { matched: boolean; issueKind?: 'word' | 'tashkeel' } {
+  const normExpected = normalizeArabic(expectedRaw);
+  const normSpoken = normalizeArabic(spokenRaw);
+  if (!normExpected || !normSpoken) return { matched: false, issueKind: 'word' };
+
+  // Level 1: Beginner — simply pronouncing/attempting the word closely counts as correct
+  if (level === 'beginner') {
+    if (isWordMatch(normExpected, normSpoken)) return { matched: true };
+    const dist = charDistance(normExpected, normSpoken);
+    const maxAllowed = normExpected.length >= 7 ? 2 : normExpected.length >= 3 ? 1 : 0;
+    if (dist <= maxAllowed) return { matched: true };
+    return { matched: false, issueKind: 'word' };
+  }
+
+  // Consonant match check
+  let consonantMatch = false;
+  if (level === 'pro') {
+    if (normExpected === normSpoken) {
+      consonantMatch = true;
+    } else {
+      // Allow only dagger-alif spelling differences (الرحمن vs الرحمان), NOT hamza drops in pro mode
+      const strippedE = normExpected.replace(/ا/g, '');
+      const strippedS = normSpoken.replace(/ا/g, '');
+      if (strippedE.length >= 2 && strippedE === strippedS && charDistance(normExpected, normSpoken) <= 1) {
+        consonantMatch = true;
+      }
+    }
+  } else {
+    consonantMatch = isWordMatch(normExpected, normSpoken);
+  }
+
+  if (!consonantMatch) {
+    return { matched: false, issueKind: 'word' };
+  }
+
+  // Diacritics / Tashkeel check (applies when the spoken/typed token provides tashkeel marks)
+  if (hasArabicDiacritics(spokenRaw)) {
+    const expMarks = extractCoreTashkeel(expectedRaw);
+    const spkMarks = extractCoreTashkeel(spokenRaw);
+    if (expMarks && spkMarks) {
+      if (level === 'pro') {
+        // Strict: exact core tashkeel sequence (including shaddah, sukun, tanween)
+        if (expMarks !== spkMarks) {
+          return { matched: false, issueKind: 'tashkeel' };
+        }
+      } else {
+        // Intermediate: compare ignoring final waqf sukun omission at end of word
+        const trimFinalSukun = (s: string) => s.replace(/\u0652$/, '');
+        if (trimFinalSukun(expMarks) !== trimFinalSukun(spkMarks)) {
+          return { matched: false, issueKind: 'tashkeel' };
+        }
+      }
+    }
+  }
+
+  return { matched: true };
+}
+
+/**
+ * Deterministic sequence alignment (edit-distance backtracking) comparing expected Quran words
+ * against spoken/typed recitation words, respecting the selected Tasmi strictness level.
+ */
+export function alignRecitationWords(
+  expectedText: string,
+  spokenText: string,
+  level: TasmiLevel = 'intermediate'
+): {
   alignedWords: AlignedWord[];
   correctCount: number;
   totalExpectedWords: number;
+  diacriticIssuesCount: number;
   accuracy: number;
 } {
   const expTokens = tokenizeArabicWords(expectedText);
   const spkTokens = tokenizeArabicWords(spokenText);
 
-  const expNorm = expTokens.map(normalizeArabic);
-  const spkNorm = spkTokens.map(normalizeArabic);
-
   const m = expTokens.length;
   const n = spkTokens.length;
 
   if (m === 0) {
-    return { alignedWords: [], correctCount: 0, totalExpectedWords: 0, accuracy: 0 };
+    return {
+      alignedWords: [],
+      correctCount: 0,
+      totalExpectedWords: 0,
+      diacriticIssuesCount: 0,
+      accuracy: 0,
+    };
   }
 
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
@@ -127,10 +235,11 @@ export function alignRecitationWords(expectedText: string, spokenText: string): 
 
   for (let i = 1; i <= m; i++) {
     for (let j = 1; j <= n; j++) {
-      if (isWordMatch(expNorm[i - 1], spkNorm[j - 1])) {
+      const cmp = compareArabicWords(expTokens[i - 1], spkTokens[j - 1], level);
+      if (cmp.matched) {
         dp[i][j] = dp[i - 1][j - 1];
       } else {
-        const subCost = dp[i - 1][j - 1] + 1;
+        const subCost = dp[i - 1][j - 1] + (cmp.issueKind === 'tashkeel' ? 0.65 : 1);
         const delCost = dp[i - 1][j] + 1;
         const insCost = dp[i][j - 1] + 1;
         dp[i][j] = Math.min(subCost, delCost, insCost);
@@ -142,26 +251,35 @@ export function alignRecitationWords(expectedText: string, spokenText: string): 
   let i = m;
   let j = n;
   let correctCount = 0;
+  let diacriticIssuesCount = 0;
 
   while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && isWordMatch(expNorm[i - 1], spkNorm[j - 1]) && dp[i][j] === dp[i - 1][j - 1]) {
-      aligned.push({
-        expected: expTokens[i - 1],
-        spoken: spkTokens[j - 1],
-        status: 'correct',
-      });
-      correctCount++;
-      i--;
-      j--;
-    } else if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + 1) {
-      aligned.push({
-        expected: expTokens[i - 1],
-        spoken: spkTokens[j - 1],
-        status: 'substituted',
-      });
-      i--;
-      j--;
-    } else if (i > 0 && dp[i][j] === dp[i - 1][j] + 1) {
+    if (i > 0 && j > 0) {
+      const cmp = compareArabicWords(expTokens[i - 1], spkTokens[j - 1], level);
+      const subStepCost = cmp.matched ? 0 : cmp.issueKind === 'tashkeel' ? 0.65 : 1;
+      if (Math.abs(dp[i][j] - (dp[i - 1][j - 1] + subStepCost)) < 1e-6) {
+        if (cmp.matched) {
+          aligned.push({
+            expected: expTokens[i - 1],
+            spoken: spkTokens[j - 1],
+            status: 'correct',
+          });
+          correctCount++;
+        } else {
+          if (cmp.issueKind === 'tashkeel') diacriticIssuesCount++;
+          aligned.push({
+            expected: expTokens[i - 1],
+            spoken: spkTokens[j - 1],
+            status: 'substituted',
+            issueKind: cmp.issueKind || 'word',
+          });
+        }
+        i--;
+        j--;
+        continue;
+      }
+    }
+    if (i > 0 && Math.abs(dp[i][j] - (dp[i - 1][j] + 1)) < 1e-6) {
       aligned.push({
         expected: expTokens[i - 1],
         status: 'missing',
@@ -179,13 +297,17 @@ export function alignRecitationWords(expectedText: string, spokenText: string): 
   aligned.reverse();
 
   const extraCount = aligned.filter((w) => w.status === 'extra').length;
-  const rawScore = (correctCount / m) * 100 - Math.min(15, extraCount * 2);
+  const rawScore =
+    level === 'beginner'
+      ? (correctCount / m) * 100 - Math.min(8, extraCount * 1)
+      : (correctCount / m) * 100 - Math.min(15, extraCount * 2);
   const accuracy = Math.max(0, Math.min(100, Math.round(rawScore)));
 
   return {
     alignedWords: aligned,
     correctCount,
     totalExpectedWords: m,
+    diacriticIssuesCount,
     accuracy,
   };
 }

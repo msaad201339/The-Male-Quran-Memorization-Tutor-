@@ -1596,6 +1596,7 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
       audioBase64,
       audioMimeType,
       audience = 'adults',
+      tasmiLevel = 'intermediate',
     } = req.body as Record<string, unknown>;
 
     if (typeof expectedText !== 'string' || !expectedText.trim() || expectedText.length > 12000) {
@@ -1603,6 +1604,8 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
     }
 
     const safeAudience: 'kids' | 'adults' = audience === 'kids' ? 'kids' : 'adults';
+    const safeTasmiLevel: 'beginner' | 'intermediate' | 'pro' =
+      tasmiLevel === 'beginner' || tasmiLevel === 'pro' ? tasmiLevel : 'intermediate';
     const safeSurahName = typeof surahName === 'string' ? surahName.trim().slice(0, 60) : '';
     const safeAyahRange = typeof ayahRange === 'string' ? ayahRange.trim().slice(0, 40) : '';
     const safeSurahNumber =
@@ -1636,6 +1639,11 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
       const rawMime = typeof audioMimeType === 'string' ? audioMimeType.split(';')[0].trim().slice(0, 60) : '';
       const safeMime = rawMime.startsWith('audio/') ? rawMime : 'audio/webm';
 
+      const transcribePrompt =
+        safeTasmiLevel === 'beginner'
+          ? 'اكتب ما تسمعه من تلاوة قرآنية باللغة العربية فقط دون إضافة كلمات من عندك. لا تكتب أي مقدمة أو شرح، فقط نص التلاوة المسموعة. إن كان التسجيل صامتاً تماماً أرجع عبارة فارغة.'
+          : 'اكتب ما تسمعه من تلاوة قرآنية باللغة العربية فقط مع التشكيل الكامل (الفتحة والضمة والكسرة والشدة والسكون والتنوين) كما نطقها القارئ فعلاً وبأمانة تامة دون تصحيح أخطاء القارئ في الحروف أو الحركات ودون إضافة كلمات من عندك. لا تكتب أي مقدمة أو شرح، فقط نص التلاوة المسموعة. إن كان التسجيل صامتاً تماماً أرجع عبارة فارغة.';
+
       const { value: transcription } = await runWithGeminiQueueAndRetry(
         () =>
           audioAi.interactions.create({
@@ -1648,7 +1656,7 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
               },
               {
                 type: 'text',
-                text: `اكتب ما تسمعه من تلاوة قرآنية باللغة العربية فقط وبدقة تامة دون تصحيح أخطاء القارئ ودون إضافة كلمات من عندك. لا تكتب أي مقدمة أو شرح، فقط نص التلاوة المسموعة. إن كان التسجيل صامتاً تماماً أرجع عبارة فارغة.`,
+                text: transcribePrompt,
               },
             ],
             store: false,
@@ -1670,8 +1678,8 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
       return res.status(400).json({ error: 'يرجى تسجيل التلاوة صوتياً أو كتابة الآيات أولاً.' });
     }
 
-    // Step 2: Deterministic word-by-word Arabic alignment
-    const alignment = alignRecitationWords(expectedText.trim(), finalTranscript);
+    // Step 2: Deterministic word-by-word (and tashkeel for intermediate/pro) Arabic alignment
+    const alignment = alignRecitationWords(expectedText.trim(), finalTranscript, safeTasmiLevel);
     const mistakeItems = alignment.alignedWords
       .filter((w) => w.status !== 'correct')
       .slice(0, 12);
@@ -1682,9 +1690,17 @@ app.post('/api/tasmi/evaluate', geminiRouteLimiter, tasmiJsonParser, async (req,
         ? 'طفل (استخدم أسلوباً لطيفاً، مشجعاً، دافئاً، وبسيطاً يبعث الفرح والحب لكتاب الله)'
         : 'بالغ / شاب (استخدم أسلوب محفظ قرآن كريم متمكن، رصين، مشجع، وعملي يجمع بين الطرق القديمة والحديثة)';
 
+    const levelInstructions =
+      safeTasmiLevel === 'beginner'
+        ? 'مستوى التصحيح: مبتدئ — اعتبر مجرد نطق الكلمة إنجازاً حقيقياً ومحل تشجيع كبير، ولا تشدد في أخطاء التشكيل أو أحكام التجويد؛ ركّز فقط على الكلمات المفقودة أو المستبدلة تماماً بأسلوب تحفيزي دافئ.'
+        : safeTasmiLevel === 'pro'
+        ? 'مستوى التصحيح: احترافي — قيّم كَمُقرئ متقن يهتم بالنطق السليم للحروف والهمزات والتشكيل الدقيق (الرفع/النصب/الجر/الشدة/السكون/التنوين) مع تطبيق أحكام التجويد العملية لهذه الآيات (المدود، الغنة، القلقلة، الإدغام، الإخفاء، الإقلاب، التفخيم والترقيق، ومخارج الحروف).'
+        : 'مستوى التصحيح: متوسط — أكّد على نطق الكلمة بالتشكيل المنضبط (الحركات والشدة والسكون والتنوين)، ووضّح بدقة كل خطأ تشكيل إن وُجد (موضوعه issueKind = "tashkeel").';
+
     const evalPrompt = `
 أنت محفظ قرآن كريم خبير بأصول التلقين التقليدي وأحدث طرق التدريس العالمية (التكرار المتباعد، الاسترجاع النشط، الربط الذهني).
 الفئة المستهدفة: ${audienceLabel}
+${levelInstructions}
 السورة: ${safeSurahName} (رقم ${safeSurahNumber ?? ''}) — النطاق: ${safeAyahRange}
 
 النص القرآني الصحيح:
@@ -1693,18 +1709,19 @@ ${expectedText.trim()}
 ما قرأه / كتبه المتعلم:
 ${finalTranscript}
 
-نتيجة المطابقة الدقيقة كلمة بكلمة:
+نتيجة المطابقة الدقيقة حسب المستوى (${safeTasmiLevel}):
 - نسبة الدقة: ${alignment.accuracy}%
 - عدد الكلمات الصحيحة: ${alignment.correctCount} من أصل ${alignment.totalExpectedWords}
-- المواضع التي بها اختلاف أو نقص أو زيادة:
-${mistakeItems.length > 0 ? JSON.stringify(mistakeItems) : 'لا توجد أخطاء في الكلمات — التسميع متقن!'}
+- عدد أخطاء التشكيل المرصودة: ${alignment.diacriticIssuesCount}
+- المواضع التي بها اختلاف أو نقص أو زيادة أو خطأ تشكيل:
+${mistakeItems.length > 0 ? JSON.stringify(mistakeItems) : 'لا توجد أخطاء مرصودة في الكلمات — التسميع متقن!'}
 
 مهمتك:
-1. قدّم تقييماً أميناً ودقيقاً باللغة العربية الفصحى السلسة.
+1. قدّم تقييماً أميناً ودقيقاً باللغة العربية الفصحى السلسة موافقاً لمستوى التصحيح المحدد.
 2. لا تغيّر ولا تخترع أي نص قرآني؛ استشهد بالكلمات كما هي في النص الصحيح فقط.
 3. قيّم الحفظ بدرجة sm2Quality من 0 إلى 5 متسقة مع الدقة (${alignment.accuracy}%).
-4. وضّح أسباب الأخطاء إن وُجدت (مثل نسيان كلمة، خلط في حرف، أو اشتباه متشابهات).
-5. قدّم ملاحظتين إلى ثلاث ملاحظات تجويدية عملية تخص هذه الآيات تحديداً (مد، غنة، قلقلة، إدغام، إخفاء).
+4. وضّح أسباب الأخطاء إن وُجدت (في مستوى المبتدئ تجاوز الهفوات البسيطة، في المتوسط ركّز على أخطاء التشكيل والكلمات، في الاحترافي ركّز على النطق السليم والتشكيل والتجويد).
+5. قدّم ملاحظتين إلى ثلاث ملاحظات تجويدية عملية تخص هذه الآيات تحديداً (مبسطة جداً للمبتدئ، متوسطة للمتوسط، ومفصلة ومُتقنة للاحترافي).
 6. أعطِ نصيحة عملية للخطوة التالية تجمع بين طريقة السلف (التكرار والربط) والطريقة الحديثة (المراجعة المتباعدة أو الإخفاء المتدرج).
 `.trim();
 
@@ -1783,6 +1800,8 @@ ${mistakeItems.length > 0 ? JSON.stringify(mistakeItems) : 'لا توجد أخط
         alignedWords: alignment.alignedWords,
         correctCount: alignment.correctCount,
         totalExpectedWords: alignment.totalExpectedWords,
+        diacriticIssuesCount: alignment.diacriticIssuesCount,
+        tasmiLevel: safeTasmiLevel,
         overallRating: parsed.overallRating || (alignment.accuracy >= 90 ? 'ممتاز ومتقن' : 'جيد جداً'),
         sm2Quality: deterministicQuality,
         teacherPraise: parsed.teacherPraise || 'بارك الله في همتك ومحاولتك الطيبة!',

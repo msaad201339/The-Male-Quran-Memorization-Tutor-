@@ -1,5 +1,6 @@
 import type { QcfPageData, QcfWord } from '../types/qcf';
-import { isWordMatch, normalizeArabic, tokenizeArabicWords } from './arabic';
+import type { TasmiLevel, TasmiPace } from '../types/quran';
+import { compareArabicWords, normalizeArabic, tokenizeArabicWords } from './arabic';
 
 export type LiveWordStatus = 'correct' | 'wrong' | 'skipped' | 'hinted';
 
@@ -8,6 +9,7 @@ export interface LiveFeedback {
   expectedText: string;
   spokenText?: string;
   verseKey: string;
+  issueKind?: 'word' | 'tashkeel';
   timestamp: number;
 }
 
@@ -21,6 +23,12 @@ export interface LiveMatchState {
   lastProcessedTokenCount: number;
   spokenTokensHistory: string[];
   finished: boolean;
+  /** Timestamp (ms) of the last matched word for adaptive user pace detection */
+  lastMatchTimestamp?: number;
+  /** Rolling average interval between matched words in milliseconds */
+  avgWordIntervalMs?: number;
+  /** Dynamically detected reading pace based on the user's own speed */
+  detectedPace?: 'slow' | 'normal' | 'fast';
 }
 
 const ISTIADHAH_TOKENS = ['اعوذ', 'بالله', 'من', 'الشيطان', 'الرجيم'];
@@ -60,13 +68,15 @@ export function createInitialMatchState(): LiveMatchState {
 
 function isIgnorableOpeningPhrase(
   normToken: string,
+  rawToken: string,
   cursor: number,
-  expectedNorm: string[],
-  allowBismillahSkip: boolean
+  expectedWords: QcfWord[],
+  allowBismillahSkip: boolean,
+  level: TasmiLevel
 ): boolean {
   if (cursor > 0) return false;
   // Never skip if the actual first word of the Surah matches (e.g., Al-Fatihah 1:1)
-  if (expectedNorm[0] && isWordMatch(expectedNorm[0], normToken)) {
+  if (expectedWords[0] && compareArabicWords(expectedWords[0].text_uthmani, rawToken, level).matched) {
     return false;
   }
   if (ISTIADHAH_TOKENS.includes(normToken)) return true;
@@ -74,24 +84,43 @@ function isIgnorableOpeningPhrase(
   return false;
 }
 
+function resolveEffectivePace(
+  requestedPace: TasmiPace,
+  detectedPace?: 'slow' | 'normal' | 'fast'
+): 'slow' | 'normal' | 'fast' {
+  if (requestedPace !== 'auto') return requestedPace;
+  return detectedPace || 'normal';
+}
+
+function computeLookaheadWindow(level: TasmiLevel, effectivePace: 'slow' | 'normal' | 'fast'): number {
+  const base = level === 'beginner' ? 4 : level === 'pro' ? 2 : 3;
+  const paceAdj = effectivePace === 'fast' ? 2 : effectivePace === 'slow' ? -1 : 0;
+  return Math.max(1, Math.min(6, base + paceAdj));
+}
+
 /**
  * Incrementally match newly spoken/typed tokens against the ordered QCF V2 page words.
  * Supports:
- * - Instant exact/forgiving Arabic matching (strips tashkeel, dagger alif, hamza variants)
- * - Short lookahead (1..3 words) so one missed STT token never stalls the page
+ * - Three strictness levels: 'beginner' (forgiving word recognition), 'intermediate' (strict word + tashkeel when present), 'pro' (strict word + exact tashkeel/hamza)
+ * - Adaptive pacing ('auto' | 'slow' | 'normal' | 'fast'): tracks the user's rolling word speed and adjusts lookahead and patience automatically
  * - Graceful skipping of Isti'adhah and opening Bismillah on non-Fatihah pages
- * - Automatic wrong-word marking so mistakes appear instantly on the exact Mushaf slot
  */
 export function processTranscriptTokens(
   prev: LiveMatchState,
   words: QcfWord[],
   allTokensRaw: string[],
-  options?: { allowBismillahSkip?: boolean; isFinalChunk?: boolean }
+  options?: {
+    allowBismillahSkip?: boolean;
+    isFinalChunk?: boolean;
+    level?: TasmiLevel;
+    pace?: TasmiPace;
+  }
 ): LiveMatchState {
   if (words.length === 0) return prev;
   if (allTokensRaw.length <= prev.lastProcessedTokenCount) return prev;
 
-  const expectedNorm = words.map((w) => normalizeArabic(w.text_uthmani));
+  const level: TasmiLevel = options?.level ?? 'intermediate';
+  const requestedPace: TasmiPace = options?.pace ?? 'auto';
   const allowBismillahSkip = options?.allowBismillahSkip ?? true;
   const isFinalChunk = options?.isFinalChunk ?? false;
 
@@ -100,10 +129,30 @@ export function processTranscriptTokens(
   let wrongCount = prev.wrongCount;
   let skippedCount = prev.skippedCount;
   let lastFeedback = prev.lastFeedback;
+  let lastMatchTimestamp = prev.lastMatchTimestamp;
+  let avgWordIntervalMs = prev.avgWordIntervalMs;
+  let detectedPace = prev.detectedPace;
+
   const wordStates: Record<string, LiveWordStatus> = { ...prev.wordStates };
   const spokenTokensHistory = [...prev.spokenTokensHistory];
 
   const newTokens = allTokensRaw.slice(prev.lastProcessedTokenCount);
+
+  const recordMatchTiming = () => {
+    const now = Date.now();
+    if (lastMatchTimestamp) {
+      const delta = now - lastMatchTimestamp;
+      // Only fold reasonable reading intervals (200ms – 8s) so pauses for breath/thinking don't skew
+      if (delta >= 200 && delta <= 8000) {
+        avgWordIntervalMs = avgWordIntervalMs
+          ? Math.round(avgWordIntervalMs * 0.7 + delta * 0.3)
+          : delta;
+        detectedPace =
+          avgWordIntervalMs > 1800 ? 'slow' : avgWordIntervalMs < 780 ? 'fast' : 'normal';
+      }
+    }
+    lastMatchTimestamp = now;
+  };
 
   for (const rawTok of newTokens) {
     if (cursor >= words.length) break;
@@ -111,7 +160,7 @@ export function processTranscriptTokens(
     if (!normTok) continue;
 
     // Ignore Isti'adhah / opening Bismillah before word 1
-    if (isIgnorableOpeningPhrase(normTok, cursor, expectedNorm, allowBismillahSkip)) {
+    if (isIgnorableOpeningPhrase(normTok, rawTok, cursor, words, allowBismillahSkip, level)) {
       continue;
     }
 
@@ -120,12 +169,17 @@ export function processTranscriptTokens(
     const targetWord = words[cursor];
     const targetKey = getQcfWordKey(targetWord);
 
-    // 1) Direct match with current expected word
-    if (isWordMatch(expectedNorm[cursor], normTok)) {
+    const effectivePace = resolveEffectivePace(requestedPace, detectedPace);
+    const lookaheadWindow = computeLookaheadWindow(level, effectivePace);
+
+    // 1) Direct match with current expected word according to the chosen level
+    const directCmp = compareArabicWords(targetWord.text_uthmani, rawTok, level);
+    if (directCmp.matched) {
       if (wordStates[targetKey] !== 'correct') {
         correctCount += 1;
       }
       wordStates[targetKey] = 'correct';
+      recordMatchTiming();
       lastFeedback = {
         status: 'correct',
         expectedText: targetWord.text_uthmani,
@@ -137,11 +191,11 @@ export function processTranscriptTokens(
       continue;
     }
 
-    // 2) Short lookahead (if speaker skipped a short word or STT dropped one token)
+    // 2) Adaptive lookahead (wider when reading fast or beginner; tighter in slow/pro mode)
     let lookaheadHit = -1;
-    const maxLookahead = Math.min(words.length - 1, cursor + 3);
+    const maxLookahead = Math.min(words.length - 1, cursor + lookaheadWindow);
     for (let k = cursor + 1; k <= maxLookahead; k++) {
-      if (isWordMatch(expectedNorm[k], normTok)) {
+      if (compareArabicWords(words[k].text_uthmani, rawTok, level).matched) {
         lookaheadHit = k;
         break;
       }
@@ -152,14 +206,20 @@ export function processTranscriptTokens(
         const skippedWord = words[s];
         const sKey = getQcfWordKey(skippedWord);
         if (!wordStates[sKey] || wordStates[sKey] === 'wrong') {
-          skippedCount += 1;
-          wordStates[sKey] = 'skipped';
+          if (level !== 'beginner') {
+            skippedCount += 1;
+            wordStates[sKey] = 'skipped';
+          } else {
+            // In beginner mode, gently accept soft STT skips as hinted rather than harsh errors
+            wordStates[sKey] = 'hinted';
+          }
         }
       }
       const matchedWord = words[lookaheadHit];
       const mKey = getQcfWordKey(matchedWord);
       wordStates[mKey] = 'correct';
       correctCount += 1;
+      recordMatchTiming();
       lastFeedback = {
         status: 'correct',
         expectedText: matchedWord.text_uthmani,
@@ -171,9 +231,12 @@ export function processTranscriptTokens(
       continue;
     }
 
-    // 3) Mismatch — flag the current word automatically so learner can repeat/fix it immediately
-    // Only commit wrong state on final tokens or when strictly mismatched (avoids noisy interim flashes)
+    // 3) Mismatch — flag gently in beginner/slow mode, strictly in intermediate/pro/fast mode
     if (isFinalChunk) {
+      // In beginner mode, ignore ultra-short filler/noise tokens (1 char) instead of flagging errors
+      if (level === 'beginner' && normTok.length <= 1) {
+        continue;
+      }
       if (!wordStates[targetKey]) {
         wrongCount += 1;
       }
@@ -183,6 +246,7 @@ export function processTranscriptTokens(
         expectedText: targetWord.text_uthmani,
         spokenText: rawTok,
         verseKey: targetWord.verse_key,
+        issueKind: directCmp.issueKind || 'word',
         timestamp: Date.now(),
       };
     }
@@ -198,6 +262,9 @@ export function processTranscriptTokens(
     lastProcessedTokenCount: allTokensRaw.length,
     spokenTokensHistory,
     finished: cursor >= words.length,
+    lastMatchTimestamp,
+    avgWordIntervalMs,
+    detectedPace,
   };
 }
 
@@ -207,12 +274,16 @@ export function processTranscriptTokens(
 export function evaluateTypedTextLive(
   words: QcfWord[],
   typedText: string,
-  allowBismillahSkip = true
+  allowBismillahSkip = true,
+  level: TasmiLevel = 'intermediate',
+  pace: TasmiPace = 'auto'
 ): LiveMatchState {
   const tokens = tokenizeArabicWords(typedText);
   if (tokens.length === 0) return createInitialMatchState();
   return processTranscriptTokens(createInitialMatchState(), words, tokens, {
     allowBismillahSkip,
     isFinalChunk: true,
+    level,
+    pace,
   });
 }

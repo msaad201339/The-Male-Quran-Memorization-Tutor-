@@ -41,6 +41,8 @@ import {
   TASMI_DISCLAIMER_LABEL,
 } from '../lib/aiCache';
 import { QcfMadinahPage } from './QcfMadinahPage';
+import { TasmiLevelSelector } from './TasmiLevelSelector';
+import { getTasmiLevelMeta, getTasmiPaceMeta, useTasmiSettings } from '../lib/tasmiSettings';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -129,6 +131,11 @@ export function TasmiView({
   const [peekAll, setPeekAll] = useState(false);
   const [tasmiFullscreen, setTasmiFullscreen] = useState(false);
   const [tasmiChromeVisible, setTasmiChromeVisible] = useState(true);
+  const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
+  const tasmiLevelRef = useRef(tasmiLevel);
+  const tasmiPaceRef = useRef(tasmiPace);
+  tasmiLevelRef.current = tasmiLevel;
+  tasmiPaceRef.current = tasmiPace;
   const tasmiHideTimerRef = useRef<number | null>(null);
 
   const revealTasmiChrome = useCallback(() => {
@@ -269,9 +276,15 @@ export function TasmiView({
   // Re-evaluate typed text live against the blank QCF V2 page
   useEffect(() => {
     if (inputMode !== 'text' || pageWords.length === 0) return;
-    const next = evaluateTypedTextLive(pageWords, typedText, allowBismillahSkip);
+    const next = evaluateTypedTextLive(
+      pageWords,
+      typedText,
+      allowBismillahSkip,
+      tasmiLevel,
+      tasmiPace
+    );
     setMatchState(next);
-  }, [typedText, inputMode, pageWords, allowBismillahSkip]);
+  }, [typedText, inputMode, pageWords, allowBismillahSkip, tasmiLevel, tasmiPace]);
 
   // Auto-run full server-side Tasmi correction as soon as the entire page is finished in live voice mode
   useEffect(() => {
@@ -355,7 +368,12 @@ export function TasmiView({
             finalMatchRef.current,
             pageWordsRef.current,
             combinedFinalTokens,
-            { allowBismillahSkip, isFinalChunk: true }
+            {
+              allowBismillahSkip,
+              isFinalChunk: true,
+              level: tasmiLevelRef.current,
+              pace: tasmiPaceRef.current,
+            }
           );
         }
 
@@ -367,7 +385,12 @@ export function TasmiView({
             finalMatchRef.current,
             pageWordsRef.current,
             previewTokens,
-            { allowBismillahSkip, isFinalChunk: false }
+            {
+              allowBismillahSkip,
+              isFinalChunk: false,
+              level: tasmiLevelRef.current,
+              pace: tasmiPaceRef.current,
+            }
           );
         }
 
@@ -396,7 +419,8 @@ export function TasmiView({
         }
         if (shouldKeepListeningRef.current && !finalMatchRef.current.finished) {
           try {
-            window.setTimeout(bootRecognizer, 120);
+            const delay = getTasmiPaceMeta(tasmiPaceRef.current).restartDelayMs;
+            window.setTimeout(bootRecognizer, delay);
           } catch {
             setIsListening(false);
           }
@@ -570,6 +594,7 @@ export function TasmiView({
           expectedText: pageExpectedText,
           recitedText: cleanText,
           audience,
+          tasmiLevel: tasmiLevelRef.current,
         }),
       });
       const data = await resp.json();
@@ -608,6 +633,7 @@ export function TasmiView({
           ayahRange: pageAyahRangeLabel,
           expectedText: pageExpectedText,
           audience,
+          tasmiLevel: tasmiLevelRef.current,
           audioBase64,
           audioMimeType,
         }),
@@ -862,6 +888,18 @@ export function TasmiView({
               </div>
             </div>
 
+            {/* 3-Level Tasmi Strictness & Adaptive Reading Speed */}
+            <div className="border-t border-[var(--border-hairline)] pt-4">
+              <TasmiLevelSelector
+                level={tasmiLevel}
+                onChangeLevel={setTasmiLevel}
+                pace={tasmiPace}
+                onChangePace={setTasmiPace}
+                detectedPace={matchState.detectedPace}
+                showDescriptions
+              />
+            </div>
+
             {/* Blank Page Visibility Options */}
             <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-hairline)] pt-4">
               <button
@@ -1097,7 +1135,11 @@ export function TasmiView({
                 )}
                 {matchState.lastFeedback.status === 'wrong' && (
                   <div className="space-y-1">
-                    <p className="font-semibold">≠ تنبيه وتصحيح تلقائي — أعد نطق الكلمة:</p>
+                    <p className="font-semibold">
+                      {matchState.lastFeedback.issueKind === 'tashkeel'
+                        ? '≠ تنبيه تشكيل — راجع الحركة وأعد النطق:'
+                        : '≠ تنبيه وتصحيح تلقائي — أعد نطق الكلمة:'}
+                    </p>
                     <p className="flex items-center justify-between gap-2">
                       <span>
                         نطقت: <strong className="font-quran text-lg line-through">{matchState.lastFeedback.spokenText}</strong>
@@ -1195,7 +1237,12 @@ export function TasmiView({
         <section className="surface-card rounded-2xl p-6 md:p-8 space-y-6 animate-fade-in">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
             <div className="space-y-1">
-              <p className="text-xs text-[var(--ink-muted)]">تقرير التصحيح التلقائي</p>
+              <p className="text-xs text-[var(--ink-muted)]">
+                تقرير التصحيح التلقائي · مستوى{' '}
+                <strong className="text-[#1C5A3C] dark:text-[#7FD1A6]">
+                  {getTasmiLevelMeta(result.tasmiLevel || tasmiLevel).label}
+                </strong>
+              </p>
               <h2 className="text-2xl font-bold text-[var(--ink-primary)]">{result.overallRating}</h2>
               <p className="text-sm text-[var(--ink-secondary)]">{result.teacherPraise}</p>
             </div>
@@ -1206,6 +1253,9 @@ export function TasmiView({
               </p>
               <p className="text-xs text-[var(--ink-secondary)] font-mono-num">
                 {result.correctCount} / {result.totalExpectedWords} كلمة صحيحة
+                {(result.diacriticIssuesCount ?? 0) > 0
+                  ? ` · ${result.diacriticIssuesCount} تشكيل`
+                  : ''}
               </p>
             </div>
           </div>
@@ -1231,6 +1281,9 @@ export function TasmiView({
                   >
                     <span className="font-quran text-xl">≠ {w.expected}</span>
                     <span className="text-[11px] line-through opacity-80">{w.spoken}</span>
+                    {w.issueKind === 'tashkeel' && (
+                      <span className="text-[9px] font-bold opacity-90">تشكيل</span>
+                    )}
                   </span>
                 );
               }

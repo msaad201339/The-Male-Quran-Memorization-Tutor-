@@ -61,7 +61,12 @@ import { QuranMainMenu } from './QuranMainMenu';
 import { MushafIndexDrawer, type IndexDrawerTab } from './MushafIndexDrawer';
 import { MushafCustomizeDrawer } from './MushafCustomizeDrawer';
 import { AyahActionSheet, type AyahSheetTab } from './AyahActionSheet';
-import { copyVerifiedAyah, shareVerifiedAyah } from '../lib/localQuran';
+import { ShareAyahModal } from './ShareAyahModal';
+import { RabtaExportModal } from './RabtaExportModal';
+import { copyVerifiedAyah } from '../lib/localQuran';
+import { getTasmiLevelMeta, getTasmiPaceMeta, useTasmiSettings } from '../lib/tasmiSettings';
+import { TasmiLevelSelector } from './TasmiLevelSelector';
+import { useQuranAudio, type QuranAudioTrack } from '../contexts/QuranAudioContext';
 import type { AppRoute } from './TopNav';
 
 interface SpeechRecognitionAlternativeLike {
@@ -262,13 +267,34 @@ export function QuranFirstShell({
   const [selectedGharib, setSelectedGharib] = useState<{ word: string; entry: GharibEntry } | null>(null);
   const [ayahSheetOpen, setAyahSheetOpen] = useState(false);
   const [ayahSheetTab, setAyahSheetTab] = useState<AyahSheetTab>('tafsir');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [rabtaExportOpen, setRabtaExportOpen] = useState(false);
 
   // Immersive Full-Screen Auto-Hiding Taskbar (desktop & mobile)
   const [chromeVisible, setChromeVisible] = useState(true);
   const [edgesVisible, setEdgesVisible] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
   const chromeHideTimerRef = useRef<number | null>(null);
-  const anyOverlayOpen = menuOpen || editionMenuOpen || indexOpen || customizeOpen || ayahSheetOpen;
+  const anyOverlayOpen =
+    menuOpen ||
+    editionMenuOpen ||
+    indexOpen ||
+    customizeOpen ||
+    ayahSheetOpen ||
+    shareModalOpen ||
+    rabtaExportOpen ||
+    tourActive;
+
+  useEffect(() => {
+    const onTourState = (e: Event) => {
+      const active = Boolean((e as CustomEvent<{ active?: boolean }>).detail?.active);
+      setTourActive(active);
+      if (active) setChromeVisible(true);
+    };
+    window.addEventListener('rattil:tour-state', onTourState);
+    return () => window.removeEventListener('rattil:tour-state', onTourState);
+  }, []);
 
   const scheduleChromeHide = useCallback((delayMs = 2800) => {
     if (chromeHideTimerRef.current) window.clearTimeout(chromeHideTimerRef.current);
@@ -355,23 +381,20 @@ export function QuranFirstShell({
   const [selectedAyah, setSelectedAyah] = useState<SelectedAyahInfo | null>(null);
   const [ayahActionToast, setAyahActionToast] = useState('');
   const [ayahCopiedKey, setAyahCopiedKey] = useState('');
-  const [playbackRate, setPlaybackRate] = useState<number>(() => {
-    try {
-      const saved = Number(localStorage.getItem('rattil_playback_rate'));
-      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 2) return saved;
-    } catch {
-      // ignore
-    }
-    return 1;
-  });
-  const [repeatAyah, setRepeatAyah] = useState(false);
-  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
-  const [audioLoading, setAudioLoading] = useState(false);
-  const [audioError, setAudioError] = useState('');
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const loopCancelRef = useRef(false);
-  const playbackRateRef = useRef(playbackRate);
-  const repeatAyahRef = useRef(repeatAyah);
+  const {
+    currentTrack: globalAudioTrack,
+    isPlaying: isPlayingAudio,
+    isLoading: audioLoading,
+    hasActiveSession: hasGlobalAudioSession,
+    playbackRate,
+    repeatAyah,
+    error: audioError,
+    playQueue: playGlobalAudioQueue,
+    togglePlayPause: toggleGlobalPlayPause,
+    pause: pauseGlobalAudio,
+    setPlaybackRate,
+    toggleRepeatAyah,
+  } = useQuranAudio();
 
   // Memorization reveal / recall state (in-place on the 15-line QCF V2 page)
   const [revealMode, setRevealMode] = useState<'all' | 'sequential' | 'custom'>('all');
@@ -387,12 +410,18 @@ export function QuranFirstShell({
   const [interimText, setInterimText] = useState('');
   const [tasmiError, setTasmiError] = useState('');
   const [matchState, setMatchState] = useState<LiveMatchState>(() => createInitialMatchState());
+  const [tasmiSettingsOpen, setTasmiSettingsOpen] = useState(false);
+  const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const shouldKeepListeningRef = useRef(false);
   const committedTokensRef = useRef<string[]>([]);
   const finalMatchRef = useRef<LiveMatchState>(createInitialMatchState());
   const pageWordsRef = useRef<QcfWord[]>([]);
+  const tasmiLevelRef = useRef(tasmiLevel);
+  const tasmiPaceRef = useRef(tasmiPace);
+  tasmiLevelRef.current = tasmiLevel;
+  tasmiPaceRef.current = tasmiPace;
 
   // Swipe & two-finger pinch-to-zoom tracking
   const touchStartX = useRef<number | null>(null);
@@ -456,20 +485,32 @@ export function QuranFirstShell({
     }
   }, [pageNumber, currentPageData, currentJuz, currentSurahNumber, currentSurahName, savedPos]);
 
-  // Keep audio playbackRate & repeat flags synced live
+  // Keep selectedAyah highlight synced when global audio auto-advances on this page (including from lock screen)
   useEffect(() => {
-    playbackRateRef.current = playbackRate;
-    try {
-      localStorage.setItem('rattil_playback_rate', String(playbackRate));
-    } catch {
-      // ignore
-    }
-    if (audioRef.current) audioRef.current.playbackRate = playbackRate;
-  }, [playbackRate]);
-
-  useEffect(() => {
-    repeatAyahRef.current = repeatAyah;
-  }, [repeatAyah]);
+    if (!globalAudioTrack || !pageWords.length || tasmiActive) return;
+    const matchOnPage = pageWords.find(
+      (w) =>
+        w.surah_number === globalAudioTrack.surahNumber &&
+        w.ayah_number === globalAudioTrack.ayahNumber
+    );
+    if (!matchOnPage) return;
+    setSelectedAyah((curr) => {
+      if (
+        curr &&
+        curr.surahNumber === globalAudioTrack.surahNumber &&
+        curr.ayahNumber === globalAudioTrack.ayahNumber
+      ) {
+        return curr;
+      }
+      if (!curr) return curr;
+      return {
+        surahNumber: globalAudioTrack.surahNumber,
+        ayahNumber: globalAudioTrack.ayahNumber,
+        surahName: globalAudioTrack.surahName,
+        text: '',
+      };
+    });
+  }, [globalAudioTrack, pageWords, tasmiActive]);
 
   const isCurrentPageBookmarked = useMemo(
     () => pageBookmarks.some((b) => b.pageNumber === pageNumber),
@@ -517,87 +558,43 @@ export function QuranFirstShell({
     [pageWords]
   );
 
-  // === AUDIO PLAYBACK ENGINE ===
-  const stopAudio = useCallback(() => {
-    loopCancelRef.current = true;
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-      audioRef.current = null;
-    }
-    setIsPlayingAudio(false);
-    setAudioLoading(false);
-  }, []);
-
-  const playSingleClip = useCallback((url: string): Promise<void> => {
-    return new Promise<void>((resolve, reject) => {
-      const audio = new Audio(url);
-      audio.preload = 'auto';
-      audio.playbackRate = playbackRateRef.current;
-      audioRef.current = audio;
-      audio.oncanplay = () => {
-        if (!loopCancelRef.current) {
-          audio.playbackRate = playbackRateRef.current;
-          setAudioLoading(false);
-          setIsPlayingAudio(true);
-        }
-      };
-      audio.onended = () => resolve();
-      audio.onerror = () => reject(new Error('تعذر تشغيل تلاوة الآية حالياً.'));
-      audio.play().catch(reject);
-    });
-  }, []);
-
+  // === GLOBAL BACKGROUND AUDIO PLAYBACK (works across screens & locked screens) ===
   const playFromAyah = useCallback(
-    async (startTarget: SelectedAyahInfo) => {
-      stopAudio();
-      loopCancelRef.current = false;
-      setAudioError('');
-      setAudioLoading(true);
+    (startTarget: SelectedAyahInfo) => {
       setSelectedAyah(startTarget);
-
-      // Build queue starting from tapped ayah through the rest of the page
       const startIdx = pageAyahList.findIndex(
         (a) => a.surahNumber === startTarget.surahNumber && a.ayahNumber === startTarget.ayahNumber
       );
-      const queue = startIdx >= 0 ? pageAyahList.slice(startIdx) : [startTarget];
-
-      try {
-        if (repeatAyahRef.current) {
-          while (!loopCancelRef.current) {
-            const url = `/api/quran/audio/${encodeURIComponent(selectedReciter.id)}/${startTarget.surahNumber}/${startTarget.ayahNumber}`;
-            await playSingleClip(url);
-            if (!repeatAyahRef.current) break;
-          }
-        } else {
-          for (const item of queue) {
-            if (loopCancelRef.current) break;
-            setSelectedAyah(item);
-            const url = `/api/quran/audio/${encodeURIComponent(selectedReciter.id)}/${item.surahNumber}/${item.ayahNumber}`;
-            await playSingleClip(url);
-          }
-        }
-      } catch (err) {
-        if (!loopCancelRef.current) {
-          setAudioError(err instanceof Error ? err.message : 'تعذر تشغيل التلاوة.');
-        }
-      } finally {
-        if (!loopCancelRef.current) {
-          setIsPlayingAudio(false);
-          setAudioLoading(false);
-        }
-      }
+      const sourceItems = startIdx >= 0 ? pageAyahList.slice(startIdx) : [startTarget];
+      const tracks: QuranAudioTrack[] = sourceItems.map((item) => ({
+        surahNumber: item.surahNumber,
+        ayahNumber: item.ayahNumber,
+        surahName: item.surahName,
+        reciterId: selectedReciter.id,
+        pageNumber,
+        surahTotalAyahs: allSurahs.find((s) => s.number === item.surahNumber)?.numberOfAyahs,
+      }));
+      playGlobalAudioQueue(tracks, 0, {
+        reciterId: selectedReciter.id,
+        continueInSurah: true,
+      });
     },
-    [pageAyahList, playSingleClip, selectedReciter.id, stopAudio]
+    [allSurahs, pageAyahList, pageNumber, playGlobalAudioQueue, selectedReciter.id]
   );
 
   function handleTogglePlaySelected() {
-    if (isPlayingAudio || audioLoading) {
-      stopAudio();
+    const target = selectedAyah || pageAyahList[0];
+    if (
+      target &&
+      globalAudioTrack &&
+      globalAudioTrack.surahNumber === target.surahNumber &&
+      globalAudioTrack.ayahNumber === target.ayahNumber &&
+      globalAudioTrack.reciterId === selectedReciter.id
+    ) {
+      toggleGlobalPlayPause();
       return;
     }
-    const target = selectedAyah || pageAyahList[0];
-    if (target) void playFromAyah(target);
+    if (target) playFromAyah(target);
   }
 
   function handleStepAyah(delta: number) {
@@ -609,7 +606,7 @@ export function QuranFirstShell({
     const next = pageAyahList[nextIdx];
     if (!next) return;
     setSelectedAyah(next);
-    if (isPlayingAudio) void playFromAyah(next);
+    if (isPlayingAudio) playFromAyah(next);
   }
 
   // === LIVE BLANK-PAGE TASMI ENGINE ===
@@ -682,7 +679,12 @@ export function QuranFirstShell({
             finalMatchRef.current,
             pageWordsRef.current,
             combinedFinal,
-            { allowBismillahSkip, isFinalChunk: true }
+            {
+              allowBismillahSkip,
+              isFinalChunk: true,
+              level: tasmiLevelRef.current,
+              pace: tasmiPaceRef.current,
+            }
           );
         }
 
@@ -692,7 +694,12 @@ export function QuranFirstShell({
             finalMatchRef.current,
             pageWordsRef.current,
             [...combinedFinal, ...interimTokens],
-            { allowBismillahSkip, isFinalChunk: false }
+            {
+              allowBismillahSkip,
+              isFinalChunk: false,
+              level: tasmiLevelRef.current,
+              pace: tasmiPaceRef.current,
+            }
           );
         }
         setMatchState(displayState);
@@ -713,7 +720,8 @@ export function QuranFirstShell({
           committedTokensRef.current = [...committedTokensRef.current, ...sessionFinalTokens];
         }
         if (shouldKeepListeningRef.current) {
-          window.setTimeout(() => bootRecognizer(), 140);
+          const delay = getTasmiPaceMeta(tasmiPaceRef.current).restartDelayMs;
+          window.setTimeout(() => bootRecognizer(), delay);
         } else {
           setIsListening(false);
         }
@@ -733,7 +741,7 @@ export function QuranFirstShell({
   }, [allowBismillahSkip, stopLiveListening]);
 
   function handleStartTasmi(autoListen = false) {
-    stopAudio();
+    pauseGlobalAudio();
     setSelectedAyah(null);
     setRevealMode('all');
     setRecallMode('full');
@@ -773,18 +781,16 @@ export function QuranFirstShell({
     }
   }, [tasmiActive, isListening, matchState.finished, pageWords.length, stopLiveListening]);
 
-  // Cleanup audio & mic on unmount
+  // Cleanup mic on unmount ONLY — keep background audio playing seamlessly across screens!
   useEffect(() => {
     return () => {
-      stopAudio();
       stopLiveListening();
     };
-  }, [stopAudio, stopLiveListening]);
+  }, [stopLiveListening]);
 
   // Navigation helpers
   const stepPage = useCallback(
     (delta: number) => {
-      stopAudio();
       setSelectedAyah(null);
       setSelectedGharib(null);
       setRevealedWordKeys(new Set());
@@ -797,13 +803,12 @@ export function QuranFirstShell({
         return Math.max(1, Math.min(604, next));
       });
     },
-    [orientation, resetTasmiMatch, stopAudio, tasmiActive]
+    [orientation, resetTasmiMatch, tasmiActive]
   );
 
   const handleJumpToPage = useCallback(
     (targetPage: number, highlightAyah?: { surahNumber: number; numberInSurah: number }) => {
       const clamped = Math.max(1, Math.min(604, targetPage));
-      stopAudio();
       setSelectedGharib(null);
       setRevealedWordKeys(new Set());
       setRevealedUpToAyah(1);
@@ -822,20 +827,19 @@ export function QuranFirstShell({
         setSelectedAyah(null);
       }
     },
-    [resetTasmiMatch, stopAudio, surahNameMap, tasmiActive]
+    [resetTasmiMatch, surahNameMap, tasmiActive]
   );
 
   // Keyboard navigation (RTL: ArrowLeft = Next page, ArrowRight = Prev page)
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (menuOpen || indexOpen || customizeOpen) return;
+      if (menuOpen || indexOpen || customizeOpen || ayahSheetOpen || shareModalOpen || rabtaExportOpen) return;
       if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement) return;
       if (ev.key === 'ArrowLeft') stepPage(1);
       else if (ev.key === 'ArrowRight') stepPage(-1);
       else if (ev.key === 'Escape') {
         if (tasmiActive) handleExitTasmi();
         else if (selectedAyah) {
-          stopAudio();
           setSelectedAyah(null);
         }
       }
@@ -853,6 +857,17 @@ export function QuranFirstShell({
 
   // Swipe & two-finger pinch-to-zoom gestures (true vector zoom preserves 100% sharpness & line order)
   function handleTouchStart(ev: React.TouchEvent) {
+    if (anyOverlayOpen) {
+      touchStartX.current = null;
+      touchStartY.current = null;
+      return;
+    }
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('[data-floating-bar="true"], [role="dialog"], [role="menu"]')) {
+      touchStartX.current = null;
+      touchStartY.current = null;
+      return;
+    }
     if (ev.touches.length === 2) {
       const dx = ev.touches[0].clientX - ev.touches[1].clientX;
       const dy = ev.touches[0].clientY - ev.touches[1].clientY;
@@ -868,6 +883,7 @@ export function QuranFirstShell({
   }
 
   function handleTouchMove(ev: React.TouchEvent) {
+    if (anyOverlayOpen) return;
     if (ev.touches.length === 2 && pinchStartDist.current) {
       const dx = ev.touches[0].clientX - ev.touches[1].clientX;
       const dy = ev.touches[0].clientY - ev.touches[1].clientY;
@@ -879,6 +895,11 @@ export function QuranFirstShell({
 
   function handleTouchEnd(ev: React.TouchEvent) {
     if (ev.touches.length < 2) pinchStartDist.current = null;
+    if (anyOverlayOpen) {
+      touchStartX.current = null;
+      touchStartY.current = null;
+      return;
+    }
     if (touchStartX.current === null || touchStartY.current === null) return;
     const dx = (ev.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
     const dy = (ev.changedTouches[0]?.clientY ?? touchStartY.current) - touchStartY.current;
@@ -953,9 +974,6 @@ export function QuranFirstShell({
       dir="rtl"
       className="fixed inset-0 h-[100dvh] w-screen flex flex-col overflow-hidden select-none transition-colors"
       style={{ backgroundColor: effectiveMarginBg, color: effectiveTextColor }}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
       onWheel={handleWheelZoom}
       onMouseMove={(e) => {
         // Desktop: hovering near top edge reveals the taskbar; hovering near side edges reveals page arrows
@@ -999,6 +1017,7 @@ export function QuranFirstShell({
             setIndexOpen(true);
           }}
           onOpenCustomize={() => setCustomizeOpen(true)}
+          onOpenRabtaExport={() => setRabtaExportOpen(true)}
           onNavigateRoute={onNavigateRoute}
           onOpenAccount={onOpenAccount}
           isSignedIn={isSignedIn}
@@ -1028,7 +1047,7 @@ export function QuranFirstShell({
           playbackRate={playbackRate}
           onChangePlaybackRate={setPlaybackRate}
           repeatAyah={repeatAyah}
-          onToggleRepeatAyah={() => setRepeatAyah((v) => !v)}
+          onToggleRepeatAyah={toggleRepeatAyah}
           isPlayingAudio={isPlayingAudio || audioLoading}
           onTogglePlayPageAudio={handleTogglePlaySelected}
           tasmiActive={tasmiActive}
@@ -1052,6 +1071,7 @@ export function QuranFirstShell({
         {/* Center: Subtle Clickable Surah & Page Indicator */}
         <button
           type="button"
+          data-tour="surah-indicator"
           onClick={() => {
             setIndexTab('surahs');
             setIndexOpen(true);
@@ -1072,9 +1092,9 @@ export function QuranFirstShell({
         </button>
 
         {/* Left: Minimal Utility Icons (Mushaf Edition Dropdown + Spread Toggle + Day/Night) */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div data-tour="utility-controls" className="flex items-center gap-1.5 shrink-0">
           {/* Quick Mushaf Edition Dropdown directly beside the 1/2-page spread toggle */}
-          <div ref={editionMenuRef} className="relative">
+          <div ref={editionMenuRef} data-tour="edition-menu" className="relative">
             <button
               type="button"
               onClick={() => setEditionMenuOpen((v) => !v)}
@@ -1203,12 +1223,16 @@ export function QuranFirstShell({
 
       {/* Main Fullscreen Mushaf Canvas — Fills 100dvh edge-to-edge; tap margin/empty area to toggle taskbar */}
       <main
+        data-tour="mushaf-canvas"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
         onClick={() => {
           if (anyOverlayOpen) return;
           if (chromeVisible) setChromeVisible(false);
           else revealChrome(3500);
         }}
-        className="relative flex-1 min-h-0 h-full w-full overflow-auto flex items-start justify-start sm:justify-center px-0.5 sm:px-2 pb-2 pt-0.5"
+        className="relative flex-1 min-h-0 h-full w-full overflow-auto flex flex-col items-center px-1 sm:px-2 pb-2 pt-1"
       >
         {/* Subtle Desktop Edge Page Arrows (appear only when hovering near sides or when taskbar is shown) */}
         <button
@@ -1241,94 +1265,110 @@ export function QuranFirstShell({
           <ChevronLeft className="w-5 h-5" />
         </button>
 
-        {/* True Vector-Zoomable Page: proportional to zoom level on rotation — never squeezed to fit viewport height */}
-        <div
-          className="mx-auto shrink-0 flex flex-col items-center my-0"
-          style={(() => {
-            const baseWidth =
-              displayedPages.length === 2
-                ? Math.min(1440, Math.max(640, viewport.w - 16))
-                : isPhoneLandscape
-                ? Math.max(480, viewport.w - 8)
-                : Math.min(920, Math.max(320, viewport.w - 8));
-            const targetWidth = Math.round(baseWidth * zoom);
-            return {
-              width: `${targetWidth}px`,
-              maxWidth: 'none',
-            };
-          })()}
-        >
-          <div
-            className={`w-full grid gap-1 sm:gap-2.5 ${
-              displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
-            }`}
-          >
-            {displayedPages.map((pNum, idx) =>
-              mushafEngine === 'maknon-hd' || mushafEngine === 'maknon-std' ? (
-                <div
-                  key={pNum}
-                  onClick={() => {
-                    const firstAyah = loadedPages[pNum]?.lines
-                      .flatMap((l) => l.words)
-                      .find((w) => w.char_type_name === 'word');
-                    if (firstAyah) handleWordClick(firstAyah);
-                  }}
-                  className="relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 flex items-center justify-center p-1 cursor-pointer"
-                  style={{ backgroundColor: effectivePageBg }}
-                >
-                  <img
-                    src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
-                    alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
-                    style={
-                      darkMode
-                        ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
-                        : undefined
-                    }
-                    className="w-full h-full object-contain select-none"
-                  />
-                </div>
-              ) : (
-                <QcfMadinahPage
-                  key={pNum}
-                  pageNumber={pNum}
-                  allSurahs={allSurahs}
-                  pageBg={effectivePageBg}
-                  textColor={effectiveTextColor}
-                  highlightColor={mushafCustom.highlightColor}
-                  bookmarkColor={mushafCustom.bookmarkColor}
-                  darkMode={darkMode}
-                  activeAyahKey={activeAyahKey}
-                  tasmiMode={tasmiActive && !peekAll && pNum === pageNumber}
-                  strictBlankMarkersOnly={tasmiActive && strictBlankOnly}
-                  wordStates={tasmiActive && pNum === pageNumber ? matchState.wordStates : undefined}
-                  onPageLoaded={handlePageLoaded}
-                  onChangePage={(p) => handleJumpToPage(p)}
-                  mutashabihatMode={!tasmiActive && mushafEngine === 'mutashabihat'}
-                  showTajweedColors={
-                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightTajweed
-                  }
-                  highlightGharib={
-                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightGharib
-                  }
-                  highlightAllahName={
-                    !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightAllahName
-                  }
-                  showLegend={false}
-                  revealMode={!tasmiActive ? revealMode : 'all'}
-                  revealedUpToIndex={revealedUpToAyah}
-                  recallMode={!tasmiActive ? recallMode : 'full'}
-                  revealedWordKeys={revealedWordKeys}
-                  onToggleRevealWord={handleToggleRevealWord}
-                  onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
-                  spreadSide={
-                    displayedPages.length === 2 ? (idx === 0 ? 'right' : 'left') : 'single'
-                  }
-                  onSelectWord={handleWordClick}
-                />
-              )
-            )}
-          </div>
-        </div>
+        {/* True Vector-Zoomable Page: balanced proportionally on tall mobile screens & centered vertically */}
+        {(() => {
+          const baseWidth =
+            displayedPages.length === 2
+              ? Math.min(1440, Math.max(640, viewport.w - 16))
+              : isPhoneLandscape
+              ? Math.max(480, viewport.w - 8)
+              : Math.min(920, Math.max(320, viewport.w - 8));
+          const targetWidth = Math.round(baseWidth * zoom);
+          const isTallMobilePortrait =
+            !isPhoneLandscape &&
+            displayedPages.length === 1 &&
+            viewport.w < 640 &&
+            zoom <= 1.01 &&
+            viewport.h > targetWidth * 1.58;
+          const balancedMobileMinHeight = isTallMobilePortrait
+            ? Math.min(Math.round(viewport.h - 24), Math.round(targetWidth * 1.88))
+            : undefined;
+
+          return (
+            <div
+              className="mx-auto my-auto shrink-0 flex flex-col items-center"
+              style={{
+                width: `${targetWidth}px`,
+                maxWidth: 'none',
+              }}
+            >
+              <div
+                className={`w-full grid gap-1 sm:gap-2.5 ${
+                  displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {displayedPages.map((pNum, idx) =>
+                  mushafEngine === 'maknon-hd' || mushafEngine === 'maknon-std' ? (
+                    <div
+                      key={pNum}
+                      onClick={() => {
+                        const firstAyah = loadedPages[pNum]?.lines
+                          .flatMap((l) => l.words)
+                          .find((w) => w.char_type_name === 'word');
+                        if (firstAyah) handleWordClick(firstAyah);
+                      }}
+                      className="relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 flex items-center justify-center p-1 cursor-pointer"
+                      style={{
+                        backgroundColor: effectivePageBg,
+                        minHeight: balancedMobileMinHeight ? `${balancedMobileMinHeight}px` : undefined,
+                      }}
+                    >
+                      <img
+                        src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
+                        alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
+                        style={
+                          darkMode
+                            ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
+                            : undefined
+                        }
+                        className="w-full h-full object-contain select-none"
+                      />
+                    </div>
+                  ) : (
+                    <QcfMadinahPage
+                      key={pNum}
+                      pageNumber={pNum}
+                      allSurahs={allSurahs}
+                      pageBg={effectivePageBg}
+                      textColor={effectiveTextColor}
+                      highlightColor={mushafCustom.highlightColor}
+                      bookmarkColor={mushafCustom.bookmarkColor}
+                      darkMode={darkMode}
+                      activeAyahKey={activeAyahKey}
+                      tasmiMode={tasmiActive && !peekAll && pNum === pageNumber}
+                      strictBlankMarkersOnly={tasmiActive && strictBlankOnly}
+                      wordStates={tasmiActive && pNum === pageNumber ? matchState.wordStates : undefined}
+                      onPageLoaded={handlePageLoaded}
+                      onChangePage={(p) => handleJumpToPage(p)}
+                      mutashabihatMode={!tasmiActive && mushafEngine === 'mutashabihat'}
+                      showTajweedColors={
+                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightTajweed
+                      }
+                      highlightGharib={
+                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightGharib
+                      }
+                      highlightAllahName={
+                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightAllahName
+                      }
+                      showLegend={false}
+                      revealMode={!tasmiActive ? revealMode : 'all'}
+                      revealedUpToIndex={revealedUpToAyah}
+                      recallMode={!tasmiActive ? recallMode : 'full'}
+                      revealedWordKeys={revealedWordKeys}
+                      onToggleRevealWord={handleToggleRevealWord}
+                      onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
+                      spreadSide={
+                        displayedPages.length === 2 ? (idx === 0 ? 'right' : 'left') : 'single'
+                      }
+                      onSelectWord={handleWordClick}
+                      minHeightPx={balancedMobileMinHeight}
+                    />
+                  )
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </main>
 
       {/* Inline Gharib Word Meaning Popover */}
@@ -1361,7 +1401,16 @@ export function QuranFirstShell({
 
       {/* CONTEXTUAL FLOATING BAR 1: Ayah Interactive Actions (تشغيل · حفظ · تفسير · ربط · متشابه) */}
       {selectedAyah && !tasmiActive && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(95vw,560px)] rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 space-y-2 animate-fade-in">
+        <div
+          data-floating-bar="true"
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[min(95vw,560px)] rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 space-y-2 animate-fade-in transition-[bottom] duration-200 ${
+            hasGlobalAudioSession ? 'bottom-[74px]' : 'bottom-4'
+          }`}
+        >
           {/* Top Row: Ayah Info + Prev/Next + Bookmark + Close */}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
@@ -1420,22 +1469,7 @@ export function QuranFirstShell({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  void shareVerifiedAyah(selectedAyah.surahNumber, selectedAyah.ayahNumber)
-                    .then((outcome) => {
-                      if (outcome === 'copied') {
-                        setAyahActionToast('تم نسخ الآية للمشاركة');
-                        setTimeout(() => setAyahActionToast(''), 2200);
-                      } else if (outcome === 'shared-card' || outcome === 'shared-text') {
-                        setAyahActionToast('تمت المشاركة بنجاح');
-                        setTimeout(() => setAyahActionToast(''), 2200);
-                      }
-                    })
-                    .catch(() => {
-                      setAyahActionToast('تعذرت المشاركة حالياً');
-                      setTimeout(() => setAyahActionToast(''), 2200);
-                    });
-                }}
+                onClick={() => setShareModalOpen(true)}
                 aria-label="مشاركة الآية"
                 title="مشاركة الآية"
                 className="w-8 h-8 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center hover:bg-[var(--bg-accent-soft)]"
@@ -1464,7 +1498,6 @@ export function QuranFirstShell({
               <button
                 type="button"
                 onClick={() => {
-                  stopAudio();
                   setAyahSheetOpen(false);
                   setSelectedAyah(null);
                 }}
@@ -1543,7 +1576,35 @@ export function QuranFirstShell({
 
       {/* CONTEXTUAL FLOATING BAR 2: Live Blank-Page Tasmi Play / Stop Bar */}
       {tasmiActive && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(95vw,600px)] flex flex-col gap-2 animate-fade-in">
+        <div
+          data-floating-bar="true"
+          onClick={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[min(95vw,600px)] flex flex-col gap-2 animate-fade-in transition-[bottom] duration-200 ${
+            hasGlobalAudioSession ? 'bottom-[74px]' : 'bottom-4'
+          }`}
+        >
+          {tasmiSettingsOpen && (
+            <div className="rounded-2xl bg-[var(--bg-surface)]/97 backdrop-blur-md border border-[var(--border-strong)] shadow-xl p-3 space-y-2 animate-fade-in">
+              <TasmiLevelSelector
+                level={tasmiLevel}
+                onChangeLevel={setTasmiLevel}
+                pace={tasmiPace}
+                onChangePace={setTasmiPace}
+                detectedPace={matchState.detectedPace}
+                compact
+                showDescriptions
+              />
+              {tasmiLevel !== 'beginner' && (
+                <p className="text-[10px] text-[var(--ink-muted)] leading-relaxed border-t border-[var(--border-hairline)] pt-1.5">
+                  لتدقيق التشكيل والتجويد كاملاً بالصوت اضغط على «عرض التصحيح المفصّل» أو استخدم التسميع الصوتي الكامل.
+                </p>
+              )}
+            </div>
+          )}
+
           {(interimText || tasmiError || matchState.finished) && (
             <div className="mx-auto max-w-full rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-hairline)] shadow-lg px-3.5 py-2 text-xs text-center">
               {tasmiError ? (
@@ -1599,12 +1660,25 @@ export function QuranFirstShell({
                   {isListening ? 'جارٍ الاستماع...' : 'صفحة التسميع الفارغة'}
                 </p>
                 <p className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
-                  {matchState.cursor}/{pageWords.length} كلمة · {tasmiProgressPct}% · دقة {tasmiAccuracy}%
+                  {matchState.cursor}/{pageWords.length} كلمة · {tasmiProgressPct}% · دقة {tasmiAccuracy}% · {getTasmiLevelMeta(tasmiLevel).label}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setTasmiSettingsOpen((v) => !v)}
+                aria-label="مستوى التسميع والسرعة"
+                title="مستوى التسميع وسرعة القراءة"
+                className={`h-9 px-2 rounded-lg text-[10px] font-bold flex items-center justify-center transition-colors ${
+                  tasmiSettingsOpen
+                    ? 'bg-[#1C5A3C] text-white'
+                    : 'bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6]'
+                }`}
+              >
+                {getTasmiLevelMeta(tasmiLevel).label}
+              </button>
               <button
                 type="button"
                 onClick={() => setPeekAll((v) => !v)}
@@ -1789,6 +1863,27 @@ export function QuranFirstShell({
           onOpenMutashabihatEdition={() => onChangeMushafEngine('mutashabihat')}
         />
       )}
+
+      {/* Unified 4-option Share Modal (Image, Word, Ayah Only, Explanation Only) */}
+      {selectedAyah && (
+        <ShareAyahModal
+          open={shareModalOpen}
+          onClose={() => setShareModalOpen(false)}
+          surahNumber={selectedAyah.surahNumber}
+          surahName={selectedAyah.surahName}
+          ayahNumber={selectedAyah.ayahNumber}
+        />
+      )}
+
+      {/* Full Quran Link Map Export Modal (Word / PDF) */}
+      <RabtaExportModal
+        open={rabtaExportOpen}
+        onClose={() => setRabtaExportOpen(false)}
+        defaultScope="full"
+        surahNumber={selectedAyah?.surahNumber || currentSurahNumber}
+        surahName={selectedAyah?.surahName || currentSurahName}
+        pageNumber={pageNumber}
+      />
     </div>
   );
 }

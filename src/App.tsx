@@ -11,7 +11,15 @@ import { QuranFirstShell } from './components/QuranFirstShell';
 import { AuthSheet } from './components/AuthSheet';
 import { SurahPickerModal } from './components/SurahPickerModal';
 import { OfflineBanner } from './components/OfflineBanner';
-import { hasSeenIntroVideo, IntroVideoModal } from './components/IntroVideoModal';
+import {
+  IntroVideoModal,
+  markIntroVideoSeen,
+  shouldAutoShowIntroVideos,
+} from './components/IntroVideoModal';
+import { hasSeenTour, InteractiveTour } from './components/InteractiveTour';
+import { GlobalAudioPlayerBar } from './components/GlobalAudioPlayerBar';
+import { GentleReminderToast } from './components/GentleReminderToast';
+import { QuranAudioProvider } from './contexts/QuranAudioContext';
 import { FULL_QURAN_INDEX_FALLBACK, STARTER_SURAHS } from './data/starterSurahs';
 import { DEFAULT_RECITER_ID } from './data/reciters';
 import { addDaysISO, computeSM2Update, getTodayISO } from './lib/sm2';
@@ -132,8 +140,28 @@ function RattilApp() {
   const [activeSurah, setActiveSurah] = useState<SurahDetail>(STARTER_SURAHS[0]);
   const [loadingSurah, setLoadingSurah] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [introOpen, setIntroOpen] = useState<boolean>(() => !hasSeenIntroVideo());
+  const [introOpen, setIntroOpen] = useState<boolean>(() => shouldAutoShowIntroVideos());
+  const [tourOpen, setTourOpen] = useState<boolean>(() => !hasSeenTour());
   const [tasmiRange, setTasmiRange] = useState<{ start: number; end?: number; pageNumber?: number }>({ start: 1 });
+
+  // Allow any settings drawer / modal / menu button to replay the live interactive walkthrough or intro/install videos
+  useEffect(() => {
+    const onStartTour = () => {
+      setRoute('mushaf');
+      setIntroOpen(false);
+      setTourOpen(true);
+    };
+    const onOpenIntro = () => {
+      setTourOpen(false);
+      setIntroOpen(true);
+    };
+    window.addEventListener('rattil:start-tour', onStartTour);
+    window.addEventListener('rattil:open-intro', onOpenIntro);
+    return () => {
+      window.removeEventListener('rattil:start-tour', onStartTour);
+      window.removeEventListener('rattil:open-intro', onOpenIntro);
+    };
+  }, []);
 
   // Listen to OS dark mode preference changes in real time
   useEffect(() => {
@@ -761,7 +789,25 @@ function RattilApp() {
         }}
       />
 
+      <InteractiveTour
+        open={tourOpen && !introOpen}
+        onClose={() => {
+          setTourOpen(false);
+          markIntroVideoSeen();
+        }}
+        onOpenVideo={() => setIntroOpen(true)}
+      />
+
       <IntroVideoModal open={introOpen} onClose={() => setIntroOpen(false)} />
+
+      {/* Gentle on-screen reading reminders & prophetic dhikr notifications */}
+      <GentleReminderToast
+        paused={introOpen || tourOpen}
+        onOpenMushaf={() => setRoute('mushaf')}
+      />
+
+      {/* Persistent global audio mini-player across all routes (works with locked screens) */}
+      <GlobalAudioPlayerBar onReturnToMushaf={() => setRoute('mushaf')} />
     </div>
   );
 }
@@ -769,7 +815,9 @@ function RattilApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <RattilApp />
+      <QuranAudioProvider>
+        <RattilApp />
+      </QuranAudioProvider>
     </ErrorBoundary>
   );
 }

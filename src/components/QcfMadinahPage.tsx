@@ -201,6 +201,8 @@ export interface QcfMadinahPageProps {
   onToggleRevealWord?: (wordKey: string) => void;
   /** Mutashabihat Mushaf mode: colors ONLY parallel phrases repeating elsewhere in the Quran and shows matching locations on hover/tap */
   mutashabihatMode?: boolean;
+  /** Optional minimum height (px) for balanced vertical proportion on tall mobile portrait screens */
+  minHeightPx?: number;
 }
 
 export function QcfMadinahPage({
@@ -233,6 +235,7 @@ export function QcfMadinahPage({
   revealedWordKeys,
   onToggleRevealWord,
   mutashabihatMode = false,
+  minHeightPx,
 }: QcfMadinahPageProps) {
   const [pageData, setPageData] = useState<QcfPageData | null>(() => qcfPageCache.get(pageNumber) ?? null);
   const [fontReady, setFontReady] = useState<boolean>(() => loadedFontPages.has(pageNumber));
@@ -875,8 +878,10 @@ export function QcfMadinahPage({
         ref={containerRef}
         aria-label={`صفحة ${pageNumber} (${pageNumber % 2 === 1 ? 'صفحة يمين' : 'صفحة يسار'}) من مصحف المدينة بخط عثمان طه (QCF V2)`}
         className={`relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 transition-colors flex flex-col justify-between ${
-          pageNumber % 2 === 1 ? 'pr-[7.2%] pl-[2.6%]' : 'pl-[7.2%] pr-[2.6%]'
-        } py-[2.8%] sm:py-[3.2%] ${
+          pageNumber % 2 === 1
+            ? 'pr-[6.8%] pl-[2%] sm:pr-[7.2%] sm:pl-[2.6%]'
+            : 'pl-[6.8%] pr-[2%] sm:pl-[7.2%] sm:pr-[2.6%]'
+        } py-[2.4%] sm:py-[3.2%] ${
           spreadSide === 'right'
             ? 'shadow-[inset_24px_0_32px_-20px_rgba(20,30,24,0.34)] dark:shadow-[inset_26px_0_34px_-16px_rgba(0,0,0,0.78)]'
             : spreadSide === 'left'
@@ -885,7 +890,11 @@ export function QcfMadinahPage({
             ? 'shadow-[inset_16px_0_24px_-18px_rgba(20,30,24,0.22)] dark:shadow-[inset_18px_0_26px_-16px_rgba(0,0,0,0.62)]'
             : 'shadow-[inset_-16px_0_24px_-18px_rgba(20,30,24,0.22)] dark:shadow-[inset_-18px_0_26px_-16px_rgba(0,0,0,0.62)]'
         }`}
-        style={{ backgroundColor: effectiveBg, color: effectiveInk }}
+        style={{
+          backgroundColor: effectiveBg,
+          color: effectiveInk,
+          minHeight: minHeightPx ? `${minHeightPx}px` : undefined,
+        }}
       >
         {/* Subtle Outer Paper-Stack Edge Strip (clearly shows Right vs Left side of the open Mushaf) */}
         <div

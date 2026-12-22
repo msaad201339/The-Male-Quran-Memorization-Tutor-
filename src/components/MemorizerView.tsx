@@ -4,6 +4,7 @@ import {
   BookmarkCheck,
   ChevronLeft,
   ChevronRight,
+  Download,
   Eye,
   EyeOff,
   Gauge,
@@ -17,6 +18,7 @@ import {
   Repeat,
   RotateCcw,
   Search,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -56,7 +58,17 @@ import {
   sanitizeFriendlyError,
   setCachedEntry,
 } from '../lib/aiCache';
+import {
+  getLocalExplanationSync,
+  getOriginBadgeText,
+  loadKhareetatAlrabt,
+  type LocalExplanationBundle,
+} from '../lib/khareetatAlrabt';
 import { MushafSpread } from './MushafSpread';
+import { ShareAyahModal } from './ShareAyahModal';
+import { RabtaExportModal } from './RabtaExportModal';
+import type { ShareExplanationPayload } from '../lib/shareAyah';
+import { useQuranAudio } from '../contexts/QuranAudioContext';
 import { QcfMadinahPage } from './QcfMadinahPage';
 import { FullScreenMushafReader } from './FullScreenMushafReader';
 import { MushafIndexDrawer, type IndexDrawerTab } from './MushafIndexDrawer';
@@ -185,9 +197,27 @@ export function MemorizerView({
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [controlsDrawerOpen, setControlsDrawerOpen] = useState(false);
   const [ayahPanelOpen, setAyahPanelOpen] = useState(false);
+  const [localMapReady, setLocalMapReady] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [rabtaExportOpen, setRabtaExportOpen] = useState(false);
+  const {
+    playQueue: playGlobalAudioQueue,
+    pause: pauseGlobalAudio,
+    setPlaybackRate: setGlobalPlaybackRate,
+  } = useQuranAudio();
   const [autoFlipEnabled, setAutoFlipEnabled] = useState(false);
   const [autoFlipSeconds, setAutoFlipSeconds] = useState(20);
   const fetchingPagesRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadKhareetatAlrabt().then((ds) => {
+      if (!cancelled && ds) setLocalMapReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!controlsDrawerOpen && !ayahPanelOpen) return;
@@ -490,6 +520,30 @@ export function MemorizerView({
 
     if (queue.length === 0) return;
 
+    // For normal continuous or single-ayah listening, delegate to the global background audio engine
+    // so playback continues seamlessly across screens & locked phone/PC screens!
+    if (targetRepeats === 1 && !chainMode) {
+      const startIdx = usingMadinahQueue ? madinahAyahIndex : ayahIndex;
+      const tracks = (continuousPlay ? queue.slice(startIdx) : [queue[startIdx]]).map((it) => ({
+        surahNumber: it.surahNumber,
+        ayahNumber: it.numberInSurah,
+        surahName:
+          allSurahs.find((s) => s.number === it.surahNumber)?.name ||
+          `سورة ${toArabicDigits(it.surahNumber)}`,
+        reciterId: selectedReciter.id,
+        pageNumber: madinahPageNumber,
+        surahTotalAyahs: allSurahs.find((s) => s.number === it.surahNumber)?.numberOfAyahs,
+      }));
+      setGlobalPlaybackRate(playbackRate);
+      playGlobalAudioQueue(tracks, 0, {
+        reciterId: selectedReciter.id,
+        continueInSurah: continuousPlay,
+      });
+      return;
+    }
+
+    // Custom drill loop (repeat/chain): pause global player first so audio never overlaps
+    pauseGlobalAudio();
     loopCancelRef.current = false;
     setAudioError('');
     setAudioLoading(true);
@@ -584,6 +638,31 @@ export function MemorizerView({
     audience,
   });
   const currentAI = aiCache[aiCacheKey];
+  const localExplainBundle: LocalExplanationBundle | null = useMemo(() => {
+    if (!localMapReady) return null;
+    return getLocalExplanationSync({
+      mode: explainTab,
+      scope: explainTab === 'mindmap' ? mindmapScope : 'ayah',
+      surahNumber: displaySurahNumber,
+      surahName: displaySurahName,
+      ayahNumber: displayAyahNumber,
+      pageNumber: explainTab === 'mindmap' && mindmapScope === 'page' ? madinahPageNumber : undefined,
+      startAyah: explainTab === 'mindmap' && mindmapScope === 'passage' ? effectivePassageStart : undefined,
+      endAyah: explainTab === 'mindmap' && mindmapScope === 'passage' ? effectivePassageEnd : undefined,
+    });
+  }, [
+    localMapReady,
+    explainTab,
+    mindmapScope,
+    displaySurahNumber,
+    displaySurahName,
+    displayAyahNumber,
+    madinahPageNumber,
+    effectivePassageStart,
+    effectivePassageEnd,
+  ]);
+  const displayAI = currentAI || localExplainBundle?.explanation || null;
+  const showingLocalExplain = !currentAI && Boolean(localExplainBundle);
 
   useEffect(() => {
     if (aiCache[aiCacheKey]) return;
@@ -1505,6 +1584,16 @@ export function MemorizerView({
               </button>
               <button
                 type="button"
+                onClick={() => setShareModalOpen(true)}
+                aria-label="مشاركة الآية والشرح"
+                title="مشاركة الآية والشرح"
+                className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg bg-[var(--bg-subtle)] text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                <Share2 className="w-4 h-4" />
+                <span className="hidden sm:inline">مشاركة</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setNoteOpen((v) => !v)}
                 aria-label="حفظ علامة مرجعية"
                 className="inline-flex items-center gap-1 min-h-[38px] px-3 rounded-lg bg-[var(--bg-subtle)] text-xs font-medium text-[var(--ink-secondary)]"
@@ -1619,15 +1708,27 @@ export function MemorizerView({
           </div>
 
           <div className="space-y-4 text-sm leading-relaxed text-[var(--ink-secondary)]">
-            {currentAI && (
-              <p className="text-[11px] font-medium text-[var(--ink-muted)] px-2.5 py-1.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-                {AI_GENERATED_LABEL}
-              </p>
+            {displayAI && (
+              <div className="space-y-1.5 text-[11px] font-medium text-[var(--ink-muted)] px-2.5 py-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                <p>{AI_GENERATED_LABEL}</p>
+                {showingLocalExplain && localExplainBundle && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] font-semibold">
+                      جاهز محليًا · {getOriginBadgeText(localExplainBundle.origin)}
+                    </span>
+                    {explainTab === 'mindmap' &&
+                      mindmapScope === 'page' &&
+                      !localExplainBundle.isDetailedPage && (
+                        <span>مستخلص من محاور السورة</span>
+                      )}
+                  </div>
+                )}
+              </div>
             )}
             {explainTab === 'modern' && (
               <>
                 <p>
-                  {currentAI?.simpleMeaning ||
+                  {displayAI?.simpleMeaning ||
                     (isKids && isSameSurahAsSelected ? currentAyah?.kidsMeaning : null) ||
                     displayTafsir ||
                     'اضغط على زر التوضيح الذكي بالأسفل لتوليد شرح مبسط وتطبيقي لهذه الآية.'}
@@ -1637,7 +1738,7 @@ export function MemorizerView({
                     {isKids ? 'كيف نطبّقها اليوم؟' : 'التدبر والتطبيق العملي'}
                   </p>
                   <p>
-                    {currentAI?.modernApplication ||
+                    {displayAI?.modernApplication ||
                       (isSameSurahAsSelected
                         ? isKids
                           ? currentAyah?.kidsMeaning
@@ -1647,10 +1748,10 @@ export function MemorizerView({
                       'اضغط على زر التوضيح الذكي بالأسفل للحصول على مثال معاصر.'}
                   </p>
                 </div>
-                {currentAI?.reflectionQuestion && (
+                {displayAI?.reflectionQuestion && (
                   <div className="rounded-xl bg-[var(--bg-brass-soft)] p-3.5 text-xs text-[var(--ink-primary)]">
-                    <span className="font-semibold block mb-1">سؤال للتأمل:</span>
-                    {currentAI.reflectionQuestion}
+                    <span className="font-semibold block mb-1">فائدة وتأمل:</span>
+                    {displayAI.reflectionQuestion}
                   </div>
                 )}
               </>
@@ -1658,15 +1759,15 @@ export function MemorizerView({
 
             {explainTab === 'story' && (
               <div className="space-y-3">
-                <p>
-                  {currentAI?.storyOrContext ||
+                <p className="whitespace-pre-line">
+                  {displayAI?.storyOrContext ||
                     (isSameSurahAsSelected ? (isKids ? surah.overviewKids : surah.overviewAdults) : null) ||
                     'اضغط على زر التوضيح الذكي لسرد السياق القصصي لهذه الآية.'}
                 </p>
-                {(currentAI?.memoryAnchor || (isSameSurahAsSelected ? currentAyah?.memoryAnchor : null)) && (
+                {(displayAI?.memoryAnchor || (isSameSurahAsSelected ? currentAyah?.memoryAnchor : null)) && (
                   <div className="rounded-xl bg-[var(--bg-accent-soft)] p-3.5 text-xs text-[var(--ink-primary)]">
                     <span className="font-semibold block mb-1">مرساة الذاكرة:</span>
-                    {currentAI?.memoryAnchor || (isSameSurahAsSelected ? currentAyah?.memoryAnchor : '')}
+                    {displayAI?.memoryAnchor || (isSameSurahAsSelected ? currentAyah?.memoryAnchor : '')}
                   </div>
                 )}
               </div>
@@ -1696,9 +1797,9 @@ export function MemorizerView({
                   );
                 })()}
 
-                {(currentAI?.wordMeanings || (isSameSurahAsSelected ? currentAyah?.words : null) || []).length > 0 ? (
+                {(displayAI?.wordMeanings || (isSameSurahAsSelected ? currentAyah?.words : null) || []).length > 0 ? (
                   <ul className="divide-y divide-[var(--border-hairline)]">
-                    {(currentAI?.wordMeanings || (isSameSurahAsSelected ? currentAyah?.words : null) || []).map((w, i) => (
+                    {(displayAI?.wordMeanings || (isSameSurahAsSelected ? currentAyah?.words : null) || []).map((w, i) => (
                       <li key={`${w.word}-${i}`} className="py-2.5 flex flex-col gap-0.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-quran text-xl text-[var(--ink-primary)]">{w.word}</span>
@@ -1784,16 +1885,16 @@ export function MemorizerView({
                   )}
                 </div>
 
-                {currentAI?.memoryAnchor && (
+                {displayAI?.memoryAnchor && (
                   <div className="rounded-xl bg-[var(--bg-accent-soft)] p-3.5 text-[var(--ink-primary)]">
                     <span className="font-semibold block mb-1">الخيط الرابط:</span>
-                    {currentAI.memoryAnchor}
+                    {displayAI.memoryAnchor}
                   </div>
                 )}
 
-                {currentAI?.linkMapSteps && currentAI.linkMapSteps.length > 0 && (
+                {displayAI?.linkMapSteps && displayAI.linkMapSteps.length > 0 && (
                   <ol className="relative space-y-2.5 pr-4 border-r-2 border-[var(--accent-emerald)]/35">
-                    {currentAI.linkMapSteps.map((step, idx) => (
+                    {displayAI.linkMapSteps.map((step, idx) => (
                       <li
                         key={`${step.label}-${idx}`}
                         className="relative rounded-xl bg-[var(--bg-subtle)] p-3 space-y-1.5 border border-[var(--border-hairline)]"
@@ -1832,7 +1933,7 @@ export function MemorizerView({
                   isSameSurahAsSelected &&
                   surah.structureSteps &&
                   surah.structureSteps.length > 0 &&
-                  !(currentAI?.linkMapSteps && currentAI.linkMapSteps.length > 0) && (
+                  !(displayAI?.linkMapSteps && displayAI.linkMapSteps.length > 0) && (
                     <div className="rounded-xl bg-[var(--bg-subtle)] p-3.5 space-y-1.5">
                       <p className="font-semibold text-[var(--ink-primary)]">محاور السورة:</p>
                       <ul className="list-disc pr-4 space-y-1 text-[var(--ink-secondary)]">
@@ -1855,8 +1956,8 @@ export function MemorizerView({
                     {surah.modernTip}
                   </p>
                 )}
-                {!currentAI?.memoryAnchor &&
-                  !(currentAI?.linkMapSteps && currentAI.linkMapSteps.length > 0) &&
+                {!displayAI?.memoryAnchor &&
+                  !(displayAI?.linkMapSteps && displayAI.linkMapSteps.length > 0) &&
                   !isSameSurahAsSelected && (
                     <p className="text-[var(--ink-muted)]">
                       اضغط على الزر بالأسفل لبناء خريطة الربط الذهني وفق النطاق الذي اخترته.
@@ -1867,9 +1968,9 @@ export function MemorizerView({
 
             {explainTab === 'tajweed' && (
               <div>
-                {(currentAI?.tajweedHighlights || (isSameSurahAsSelected ? currentAyah?.tajweedNotes : null) || []).length > 0 ? (
+                {(displayAI?.tajweedHighlights || (isSameSurahAsSelected ? currentAyah?.tajweedNotes : null) || []).length > 0 ? (
                   <ul className="space-y-2.5">
-                    {(currentAI?.tajweedHighlights || (isSameSurahAsSelected ? currentAyah?.tajweedNotes : null) || []).map((tj, i) => (
+                    {(displayAI?.tajweedHighlights || (isSameSurahAsSelected ? currentAyah?.tajweedNotes : null) || []).map((tj, i) => (
                       <li key={`${tj.rule}-${i}`} className="p-3 rounded-xl bg-[var(--bg-subtle)] space-y-1">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold text-[var(--ink-primary)]">{tj.rule}</span>
@@ -1886,9 +1987,27 @@ export function MemorizerView({
                 )}
               </div>
             )}
+
+            {showingLocalExplain && localExplainBundle && localExplainBundle.refs.length > 0 && (
+              <p className="text-[11px] text-[var(--ink-muted)] pt-2 border-t border-[var(--border-hairline)] leading-relaxed">
+                <span className="font-semibold text-[var(--ink-secondary)]">المراجع: </span>
+                {localExplainBundle.refs.join(' · ')}
+              </p>
+            )}
+
+            {explainTab === 'mindmap' && (
+              <button
+                type="button"
+                onClick={() => setRabtaExportOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[40px] px-4 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-strong)] hover:bg-[var(--bg-accent-soft)] text-xs font-semibold text-[var(--ink-primary)] transition-colors"
+              >
+                <Download className="w-4 h-4 text-[#2B579A] dark:text-[#7FB2F0]" />
+                <span>تحميل خريطة الربط (Word / PDF)</span>
+              </button>
+            )}
           </div>
 
-          {aiError && !currentAI && (
+          {aiError && !displayAI && (
             <div className="space-y-2 rounded-xl bg-[var(--bg-subtle)] p-3 border border-[var(--border-hairline)]">
               <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{aiError}</p>
               <div className="flex flex-wrap gap-3">
@@ -1931,18 +2050,18 @@ export function MemorizerView({
                 <span>
                   {explainTab === 'mindmap'
                     ? mindmapScope === 'surah'
-                      ? currentAI
-                        ? 'تحديث خريطة ربط السورة كاملة'
+                      ? displayAI
+                        ? 'توليد نسخة أخرى لخريطة السورة بالذكاء الاصطناعي'
                         : 'بناء خريطة ربط السورة كاملة'
                       : mindmapScope === 'page'
-                        ? currentAI
-                          ? 'تحديث خريطة ربط الصفحة'
+                        ? displayAI
+                          ? 'توليد نسخة أخرى لخريطة الصفحة بالذكاء الاصطناعي'
                           : 'بناء خريطة ربط الصفحة'
-                        : currentAI
-                          ? 'تحديث خريطة ربط المقطع'
+                        : displayAI
+                          ? 'توليد نسخة أخرى لخريطة المقطع بالذكاء الاصطناعي'
                           : 'بناء خريطة ربط المقطع'
-                    : currentAI
-                      ? 'تحديث الشرح بأسلوب آخر'
+                    : displayAI
+                      ? 'توليد شرح آخر من المعلم الذكي'
                       : 'توضيح عميق من المعلم الذكي'}
                 </span>
               </>
@@ -2134,6 +2253,116 @@ export function MemorizerView({
         onChangeAutoFlipSeconds={setAutoFlipSeconds}
         locale={locale}
         onChangeLocale={onChangeLocale}
+      />
+
+      <ShareAyahModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        surahNumber={displaySurahNumber}
+        surahName={displaySurahName}
+        ayahNumber={displayAyahNumber}
+        initialExplanation={(() => {
+          if (!displayAI) return null;
+          if (explainTab === 'modern') {
+            const body = [
+              displayAI.simpleMeaning || displayTafsir,
+              displayAI.modernApplication ? `التطبيق العملي: ${displayAI.modernApplication}` : '',
+              displayAI.reflectionQuestion ? `فائدة وتأمل: ${displayAI.reflectionQuestion}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            if (!body) return null;
+            return {
+              label: 'المعنى والتدبر',
+              body,
+              source:
+                showingLocalExplain && localExplainBundle?.refs.length
+                  ? `المراجع: ${localExplainBundle.refs.join(' · ')}`
+                  : undefined,
+              isGenerated: true,
+            } satisfies ShareExplanationPayload;
+          }
+          if (explainTab === 'story') {
+            const body = [
+              displayAI.storyOrContext,
+              displayAI.memoryAnchor ? `مرساة الذاكرة: ${displayAI.memoryAnchor}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            if (!body) return null;
+            return {
+              label: 'القصة والسياق',
+              body,
+              source:
+                showingLocalExplain && localExplainBundle?.refs.length
+                  ? `المراجع: ${localExplainBundle.refs.join(' · ')}`
+                  : undefined,
+              isGenerated: true,
+            } satisfies ShareExplanationPayload;
+          }
+          if (explainTab === 'words' && displayAI.wordMeanings?.length) {
+            return {
+              label: 'معاني المفردات',
+              body: displayAI.wordMeanings
+                .slice(0, 14)
+                .map((w) => `• ${w.word}: ${w.meaning}`)
+                .join('\n'),
+              source:
+                showingLocalExplain && localExplainBundle?.refs.length
+                  ? `المراجع: ${localExplainBundle.refs.join(' · ')}`
+                  : undefined,
+              isGenerated: true,
+            } satisfies ShareExplanationPayload;
+          }
+          if (explainTab === 'tajweed' && displayAI.tajweedHighlights?.length) {
+            return {
+              label: 'أحكام التجويد',
+              body: displayAI.tajweedHighlights
+                .map((t) => `• ${t.rule} (${t.example}): ${t.howToRead}`)
+                .join('\n'),
+              isGenerated: true,
+            } satisfies ShareExplanationPayload;
+          }
+          if (explainTab === 'mindmap' && displayAI.linkMapSteps?.length) {
+            return {
+              label: 'خريطة الربط',
+              body: [
+                displayAI.memoryAnchor ? `الخيط الرابط: ${displayAI.memoryAnchor}` : '',
+                ...displayAI.linkMapSteps.map(
+                  (s) =>
+                    `• ${s.label}${s.range ? ` (${s.range})` : ''}: ${s.theme}${
+                      s.connection ? ` — الرابط: ${s.connection}` : ''
+                    }`
+                ),
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+              source:
+                showingLocalExplain && localExplainBundle?.refs.length
+                  ? `المراجع: ${localExplainBundle.refs.join(' · ')}`
+                  : undefined,
+              isGenerated: true,
+            } satisfies ShareExplanationPayload;
+          }
+          return null;
+        })()}
+      />
+
+      <RabtaExportModal
+        open={rabtaExportOpen}
+        onClose={() => setRabtaExportOpen(false)}
+        defaultScope={
+          mindmapScope === 'page'
+            ? 'page'
+            : mindmapScope === 'passage'
+              ? 'passage'
+              : 'surah'
+        }
+        surahNumber={displaySurahNumber}
+        surahName={displaySurahName}
+        pageNumber={madinahPageNumber}
+        startAyah={effectivePassageStart}
+        endAyah={effectivePassageEnd}
       />
     </div>
   );

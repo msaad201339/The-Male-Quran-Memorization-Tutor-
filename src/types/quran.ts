@@ -1,5 +1,9 @@
 export type LearnerAudience = 'kids' | 'adults';
 
+export type TasmiLevel = 'beginner' | 'intermediate' | 'pro';
+
+export type TasmiPace = 'auto' | 'slow' | 'normal' | 'fast';
+
 export type RecallMode = 'full' | 'cloze' | 'first-letter' | 'hidden';
 
 export type ExplainMode = 'modern' | 'story' | 'words' | 'tajweed' | 'mindmap';
@@ -107,6 +111,7 @@ export interface AlignedWord {
   expected?: string;
   spoken?: string;
   status: WordDiffStatus;
+  issueKind?: 'word' | 'tashkeel' | 'tajweed';
 }
 
 export interface MistakeExplanation {
@@ -130,6 +135,8 @@ export interface TasmiEvaluationResult {
   tajweedTips: string[];
   nextStepAdvice: string;
   inputMode: 'audio' | 'text';
+  tasmiLevel?: TasmiLevel;
+  diacriticIssuesCount?: number;
 }
 
 export interface RecitationRecord {

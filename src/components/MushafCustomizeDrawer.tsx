@@ -12,6 +12,8 @@ import {
   HardDrive,
   PlayCircle,
   ShieldCheck,
+  Compass,
+  Bell,
 } from 'lucide-react';
 import {
   DEFAULT_LIGHT_CUSTOMIZATION,
@@ -465,14 +467,46 @@ export function MushafCustomizeDrawer({
             </button>
             <button
               type="button"
+              onClick={() => {
+                onClose();
+                window.setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent('rattil:start-tour'));
+                }, 120);
+              }}
+              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl border border-[#1C5A3C]/35 bg-[var(--bg-accent-soft)]/70 hover:bg-[var(--bg-accent-soft)] text-xs font-semibold text-[#1C5A3C] dark:text-[#7FD1A6] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Compass className="w-4 h-4" />
+                <span>الجولة التفاعلية العملية</span>
+              </span>
+              <span className="text-[11px] opacity-85">شرح على الشاشة</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setIntroOpen(true)}
               className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] text-xs font-semibold transition-colors"
             >
               <span className="inline-flex items-center gap-2">
                 <PlayCircle className="w-4 h-4 text-[var(--accent-emerald)]" />
-                <span>الفيديو التعريفي للتطبيق</span>
+                <span>التعريف بالتطبيق وتثبيته</span>
               </span>
-              <span className="text-[11px] text-[var(--ink-muted)]">إعادة المشاهدة</span>
+              <span className="text-[11px] text-[var(--ink-muted)]">فيديو التعريف والتثبيت</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                window.setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent('rattil:open-reminder-settings'));
+                }, 120);
+              }}
+              className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] text-xs font-semibold transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#B88E3B]" />
+                <span>إشعارات التذكير والذكر</span>
+              </span>
+              <span className="text-[11px] text-[var(--ink-muted)]">تخصيص / إيقاف</span>
             </button>
           </section>
         </div>

@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   Eye,
   EyeOff,
   Gauge,
@@ -19,6 +20,7 @@ import {
   Palette,
   Pause,
   Play,
+  PlayCircle,
   RectangleVertical,
   Repeat,
   RotateCcw,
@@ -33,10 +35,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { RECITERS } from '../data/reciters';
+import { useTasmiSettings } from '../lib/tasmiSettings';
 import type { MushafCustomization, MushafEngine, ReaderOrientation, ThemeMode } from '../types/mushafReader';
 import type { RecallMode } from '../types/quran';
 import type { AppRoute } from './TopNav';
 import type { IndexDrawerTab } from './MushafIndexDrawer';
+import { TasmiLevelSelector } from './TasmiLevelSelector';
 
 export type MenuPanel =
   | 'root'
@@ -46,8 +50,7 @@ export type MenuPanel =
   | 'audio'
   | 'reciters'
   | 'speed'
-  | 'tasmi'
-  | 'memorize'
+  | 'tasmi_memorize'
   | 'more';
 
 export const PLAYBACK_SPEED_LEVELS: { rate: number; label: string; desc: string }[] = [
@@ -66,6 +69,8 @@ interface QuranMainMenuProps {
   // Navigation & drawers
   onOpenIndex: (tab: IndexDrawerTab) => void;
   onOpenCustomize: () => void;
+  onOpenRabtaExport?: () => void;
+  onOpenIntro?: () => void;
   onNavigateRoute: (route: AppRoute) => void;
   onOpenAccount: () => void;
   isSignedIn: boolean;
@@ -121,8 +126,7 @@ const PANEL_TITLES: Record<MenuPanel, string> = {
   audio: 'الاستماع والشيخ',
   reciters: 'اختيار القارئ',
   speed: 'سرعة القراءة',
-  tasmi: 'التسميع الحي',
-  memorize: 'الحفظ والاسترجاع',
+  tasmi_memorize: 'الحفظ والتسميع الحي',
   more: 'الأقسام والحساب',
 };
 
@@ -132,6 +136,8 @@ export function QuranMainMenu({
   onClose,
   onOpenIndex,
   onOpenCustomize,
+  onOpenRabtaExport,
+  onOpenIntro,
   onNavigateRoute,
   onOpenAccount,
   isSignedIn,
@@ -174,6 +180,7 @@ export function QuranMainMenu({
   onChangeRecallMode,
 }: QuranMainMenuProps) {
   const [panel, setPanel] = useState<MenuPanel>('root');
+  const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
 
   useEffect(() => {
     if (!open) {
@@ -210,6 +217,7 @@ export function QuranMainMenu({
       {/* Compact Trigger Button */}
       <button
         type="button"
+        data-tour="main-menu"
         onClick={(e) => {
           e.stopPropagation();
           onToggleOpen();
@@ -285,13 +293,15 @@ export function QuranMainMenu({
                   <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
                 </button>
 
-                <button type="button" onClick={() => setPanel('tasmi')} className={rowBtnClass}>
+                <button type="button" onClick={() => setPanel('tasmi_memorize')} className={rowBtnClass}>
                   <span className="flex items-center gap-2.5">
                     <Mic className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
-                    <span>التسميع الحي</span>
+                    <span>الحفظ والتسميع الحي</span>
                   </span>
                   <span className="flex items-center gap-1.5">
-                    {tasmiActive && <span className="text-[10px] font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">مفعّل</span>}
+                    {(tasmiActive || recallMode !== 'full' || revealMode !== 'all') && (
+                      <span className="text-[10px] font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">مفعّل</span>
+                    )}
                     <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
                   </span>
                 </button>
@@ -305,14 +315,6 @@ export function QuranMainMenu({
                     <span className="text-[11px] text-[var(--ink-muted)] max-w-[90px] truncate">{currentReciter.shortName}</span>
                     <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
                   </span>
-                </button>
-
-                <button type="button" onClick={() => setPanel('memorize')} className={rowBtnClass}>
-                  <span className="flex items-center gap-2.5">
-                    <Eye className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
-                    <span>الحفظ والاسترجاع</span>
-                  </span>
-                  <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
                 </button>
 
                 <button type="button" onClick={() => setPanel('edition')} className={rowBtnClass}>
@@ -350,6 +352,27 @@ export function QuranMainMenu({
                     <span>الأقسام والحساب</span>
                   </span>
                   <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
+                </button>
+
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    act(() => {
+                      if (onOpenIntro) {
+                        onOpenIntro();
+                      } else {
+                        window.dispatchEvent(new CustomEvent('rattil:open-intro'));
+                      }
+                    })
+                  }
+                  className={rowBtnClass}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <PlayCircle className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                    <span>التعريف بالتطبيق وتثبيته</span>
+                  </span>
                 </button>
               </>
             )}
@@ -677,8 +700,21 @@ export function QuranMainMenu({
               </>
             )}
 
-            {panel === 'tasmi' && (
+            {panel === 'tasmi_memorize' && (
               <>
+                <div className="px-1.5 pt-1 pb-2 border-b border-[var(--border-hairline)] mb-1">
+                  <TasmiLevelSelector
+                    level={tasmiLevel}
+                    onChangeLevel={setTasmiLevel}
+                    pace={tasmiPace}
+                    onChangePace={setTasmiPace}
+                    compact
+                  />
+                </div>
+
+                <p className="px-3 pt-1 pb-0.5 text-[11px] font-bold text-[var(--ink-muted)]">
+                  التسميع الحي على الصفحة
+                </p>
                 <button
                   type="button"
                   onClick={() => act(() => onStartTasmi(false))}
@@ -721,8 +757,6 @@ export function QuranMainMenu({
                   </button>
                 )}
 
-                <div className="my-1 border-t border-[var(--border-hairline)]" />
-
                 <button
                   type="button"
                   onClick={() => act(onOpenFullTasmiStudio)}
@@ -733,12 +767,12 @@ export function QuranMainMenu({
                     <span>التسميع الكتابي / التسجيل الصوتي الكامل</span>
                   </span>
                 </button>
-              </>
-            )}
 
-            {panel === 'memorize' && (
-              <>
-                <p className="px-3 pt-1 pb-0.5 text-[11px] font-bold text-[var(--ink-muted)]">إظهار الآيات</p>
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+                <p className="px-3 pt-1 pb-0.5 text-[11px] font-bold text-[var(--ink-muted)]">
+                  الحفظ والاسترجاع النشط
+                </p>
+
                 <button
                   type="button"
                   onClick={() =>
@@ -775,9 +809,6 @@ export function QuranMainMenu({
                   <span>إظهار تتابعي آية بآية</span>
                   {revealMode === 'sequential' && <Check className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />}
                 </button>
-
-                <div className="my-1 border-t border-[var(--border-hairline)]" />
-                <p className="px-3 pt-1 pb-0.5 text-[11px] font-bold text-[var(--ink-muted)]">الاسترجاع النشط</p>
 
                 <button
                   type="button"
@@ -852,6 +883,14 @@ export function QuranMainMenu({
                     <span>التعريف بالمصحف وإسناده</span>
                   </span>
                 </button>
+                {onOpenRabtaExport && (
+                  <button type="button" onClick={() => act(onOpenRabtaExport)} className={rowBtnClass}>
+                    <span className="flex items-center gap-2.5">
+                      <Download className="w-4 h-4 text-[#2B579A] dark:text-[#7FB2F0]" />
+                      <span>تحميل خريطة الربط (Word / PDF)</span>
+                    </span>
+                  </button>
+                )}
                 <div className="my-1 border-t border-[var(--border-hairline)]" />
                 <button type="button" onClick={() => act(onOpenAccount)} className={rowBtnClass}>
                   <span className="flex items-center gap-2.5">
