@@ -281,31 +281,39 @@
 }
 
 .madinah-surah-band {
-  border-top: 1.5px solid #B88E3B;
-  border-bottom: 1.5px solid #B88E3B;
+  position: relative;
+  border-top: 1px solid #b09152;
+  border-bottom: 1px solid #b09152;
   background: linear-gradient(
     90deg,
-    rgba(28, 90, 60, 0.08) 0%,
-    rgba(232, 214, 166, 0.32) 22%,
-    rgba(255, 252, 240, 0.92) 50%,
-    rgba(232, 214, 166, 0.32) 78%,
-    rgba(28, 90, 60, 0.08) 100%
+    #a8c7bc 0%,
+    #d9e8e2 16%,
+    #ffffff 32%,
+    #ffffff 68%,
+    #d9e8e2 84%,
+    #a8c7bc 100%
   );
-  box-shadow: inset 0 0 0 1px rgba(28, 90, 60, 0.26);
+  box-shadow:
+    inset 0 1px 0 #c7ae73,
+    inset 0 -1px 0 #c7ae73;
 }
 
 .dark .madinah-surah-band {
-  border-top: 1.5px solid #C89E4A;
-  border-bottom: 1.5px solid #C89E4A;
+  position: relative;
+  border-top: 1px solid #b09152;
+  border-bottom: 1px solid #b09152;
   background: linear-gradient(
     90deg,
-    rgba(61, 138, 101, 0.14) 0%,
-    rgba(184, 142, 59, 0.18) 22%,
-    rgba(18, 30, 26, 0.92) 50%,
-    rgba(184, 142, 59, 0.18) 78%,
-    rgba(61, 138, 101, 0.14) 100%
+    rgba(168, 199, 188, 0.28) 0%,
+    rgba(217, 232, 226, 0.16) 18%,
+    rgba(15, 24, 22, 0.94) 34%,
+    rgba(15, 24, 22, 0.94) 66%,
+    rgba(217, 232, 226, 0.16) 82%,
+    rgba(168, 199, 188, 0.28) 100%
   );
-  box-shadow: inset 0 0 0 1px rgba(61, 138, 101, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(199, 174, 115, 0.45),
+    inset 0 -1px 0 rgba(199, 174, 115, 0.45);
 }
 
 .madinah-opening-frame {
@@ -361,4 +369,457 @@
 .animate-mic-bar {
   animation: mic-wave 900ms ease-in-out infinite;
   transform-origin: center;
+}
+
+/* === Spine-Locked Physical Mushaf Page-Curl Animations === */
+/* ZERO rotateZ / skewY / rotateX on the hinge so the ENTIRE inner edge stays 100% pinned to the center seam! */
+
+@keyframes leaf-flip-next {
+  0% {
+    transform: perspective(2400px) rotateY(0deg) scaleX(1);
+  }
+  18% {
+    /* Outer edge bows softly while spine edge stays completely fixed */
+    transform: perspective(2400px) rotateY(22deg) scaleX(0.985);
+  }
+  38% {
+    transform: perspective(2400px) rotateY(58deg) scaleX(0.968);
+  }
+  52% {
+    transform: perspective(2400px) rotateY(94deg) scaleX(0.96);
+  }
+  72% {
+    transform: perspective(2400px) rotateY(140deg) scaleX(0.975);
+  }
+  88% {
+    transform: perspective(2400px) rotateY(170deg) scaleX(0.994);
+  }
+  100% {
+    transform: perspective(2400px) rotateY(180deg) scaleX(1);
+  }
+}
+
+@keyframes leaf-flip-prev {
+  0% {
+    transform: perspective(2400px) rotateY(0deg) scaleX(1);
+  }
+  18% {
+    transform: perspective(2400px) rotateY(-22deg) scaleX(0.985);
+  }
+  38% {
+    transform: perspective(2400px) rotateY(-58deg) scaleX(0.968);
+  }
+  52% {
+    transform: perspective(2400px) rotateY(-94deg) scaleX(0.96);
+  }
+  72% {
+    transform: perspective(2400px) rotateY(-140deg) scaleX(0.975);
+  }
+  88% {
+    transform: perspective(2400px) rotateY(-170deg) scaleX(0.994);
+  }
+  100% {
+    transform: perspective(2400px) rotateY(-180deg) scaleX(1);
+  }
+}
+
+/* Curved paper lighting sweeping across the bending front face (0° -> 90°) */
+@keyframes leaf-shade-front {
+  0% { opacity: 0.04; }
+  20% { opacity: 0.44; }
+  48% { opacity: 0.85; }
+  100% { opacity: 0.9; }
+}
+
+/* Curved paper lighting flattening across the landing back face (90° -> 180°) */
+@keyframes leaf-shade-back {
+  0% { opacity: 0.85; }
+  46% { opacity: 0.72; }
+  74% { opacity: 0.32; }
+  92% { opacity: 0.08; }
+  100% { opacity: 0; }
+}
+
+/* Diagonal curved specular ridge climbing from BOTTOM outer corner UP across the entire page */
+@keyframes leaf-curl-ridge-next {
+  0% {
+    transform: translate(-58%, 62%) rotate(-28deg);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(-28%, 34%) rotate(-24deg);
+    opacity: 0.78;
+  }
+  48% {
+    transform: translate(12%, -8%) rotate(-16deg);
+    opacity: 0.85;
+  }
+  78% {
+    transform: translate(48%, -42%) rotate(-10deg);
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate(76%, -68%) rotate(-6deg);
+    opacity: 0;
+  }
+}
+
+@keyframes leaf-curl-ridge-prev {
+  0% {
+    transform: translate(58%, 62%) rotate(28deg);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(28%, 34%) rotate(24deg);
+    opacity: 0.78;
+  }
+  48% {
+    transform: translate(-12%, -8%) rotate(16deg);
+    opacity: 0.85;
+  }
+  78% {
+    transform: translate(-48%, -42%) rotate(10deg);
+    opacity: 0.36;
+  }
+  100% {
+    transform: translate(-76%, -68%) rotate(6deg);
+    opacity: 0;
+  }
+}
+
+/* Dynamic cast shadow sweeping diagonally across the resting spread pages */
+@keyframes cast-shadow-next {
+  0% {
+    opacity: 0;
+    transform: translate(-34%, 22%) rotate(-12deg) scaleX(0.36);
+  }
+  22% {
+    opacity: 0.46;
+    transform: translate(-12%, 10%) rotate(-8deg) scaleX(0.8);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translate(12%, 0%) rotate(-3deg) scaleX(1.18);
+  }
+  78% {
+    opacity: 0.34;
+    transform: translate(44%, -6%) rotate(0deg) scaleX(0.82);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(76%, -10%) rotate(0deg) scaleX(0.42);
+  }
+}
+
+@keyframes cast-shadow-prev {
+  0% {
+    opacity: 0;
+    transform: translate(34%, 22%) rotate(12deg) scaleX(0.36);
+  }
+  22% {
+    opacity: 0.46;
+    transform: translate(12%, 10%) rotate(8deg) scaleX(0.8);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translate(-12%, 0%) rotate(3deg) scaleX(1.18);
+  }
+  78% {
+    opacity: 0.34;
+    transform: translate(-44%, -6%) rotate(0deg) scaleX(0.82);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-76%, -10%) rotate(0deg) scaleX(0.42);
+  }
+}
+
+/* Bottom-corner-first diagonal uncover shadow wedge retreating upward */
+@keyframes page-uncover-diag-next {
+  0% {
+    opacity: 0.56;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%);
+  }
+  28% {
+    opacity: 0.46;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 38% 100%, 0% 58%);
+  }
+  58% {
+    opacity: 0.28;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 82%, 72% 100%, 100% 0%);
+  }
+  100% {
+    opacity: 0;
+    clip-path: polygon(95% 0%, 100% 0%, 100% 5%);
+  }
+}
+
+@keyframes page-uncover-diag-prev {
+  0% {
+    opacity: 0.56;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%);
+  }
+  28% {
+    opacity: 0.46;
+    clip-path: polygon(0% 0%, 100% 0%, 100% 58%, 62% 100%, 0% 100%);
+  }
+  58% {
+    opacity: 0.28;
+    clip-path: polygon(0% 0%, 100% 0%, 0% 0%, 28% 100%, 0% 82%);
+  }
+  100% {
+    opacity: 0;
+    clip-path: polygon(0% 0%, 5% 0%, 0% 5%);
+  }
+}
+
+/* Single-page mode: inner right edge stays 100% pinned while the sheet bows outward & turns */
+@keyframes single-leaf-peel-next {
+  0% {
+    transform: perspective(2400px) rotateY(0deg) scaleX(1);
+    opacity: 1;
+  }
+  22% {
+    transform: perspective(2400px) rotateY(22deg) scaleX(0.98);
+    opacity: 1;
+  }
+  52% {
+    transform: perspective(2400px) rotateY(54deg) scaleX(0.96);
+    opacity: 0.94;
+  }
+  80% {
+    transform: perspective(2400px) rotateY(82deg) scaleX(0.95);
+    opacity: 0.58;
+  }
+  100% {
+    transform: perspective(2400px) rotateY(96deg) scaleX(0.94);
+    opacity: 0;
+  }
+}
+
+@keyframes single-leaf-close-prev {
+  0% {
+    transform: perspective(2400px) rotateY(96deg) scaleX(0.94);
+    opacity: 0.16;
+  }
+  38% {
+    transform: perspective(2400px) rotateY(54deg) scaleX(0.96);
+    opacity: 0.92;
+  }
+  74% {
+    transform: perspective(2400px) rotateY(14deg) scaleX(0.99);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(2400px) rotateY(0deg) scaleX(1);
+    opacity: 1;
+  }
+}
+
+.open-book-leaf-next {
+  transform-style: preserve-3d;
+  /* Strictly vertical spine center hinge — inner edge NEVER leaves the center stitch line */
+  transform-origin: right center;
+  animation: leaf-flip-next 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+  will-change: transform;
+}
+
+.open-book-leaf-prev {
+  transform-style: preserve-3d;
+  /* Strictly vertical spine center hinge — inner edge NEVER leaves the center stitch line */
+  transform-origin: left center;
+  animation: leaf-flip-prev 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+  will-change: transform;
+}
+
+.open-book-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.open-book-face-back {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: rotateY(180deg);
+}
+
+.open-book-leaf-shade-front {
+  animation: leaf-shade-front 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-leaf-shade-back {
+  animation: leaf-shade-back 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-curl-ridge-next {
+  animation: leaf-curl-ridge-next 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-curl-ridge-prev {
+  animation: leaf-curl-ridge-prev 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-cast-next {
+  animation: cast-shadow-next 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-cast-prev {
+  animation: cast-shadow-prev 820ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+}
+
+.open-book-uncover-diag-next {
+  animation: page-uncover-diag-next 820ms cubic-bezier(0.28, 0.08, 0.22, 1) forwards;
+}
+
+.open-book-uncover-diag-prev {
+  animation: page-uncover-diag-prev 820ms cubic-bezier(0.28, 0.08, 0.22, 1) forwards;
+}
+
+.open-book-single-peel-next {
+  transform-origin: right center;
+  animation: single-leaf-peel-next 660ms cubic-bezier(0.32, 0.06, 0.22, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.open-book-single-close-prev {
+  transform-origin: right center;
+  animation: single-leaf-close-prev 680ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes book-open-enter {
+  0% {
+    opacity: 0.72;
+    transform: perspective(2200px) scale(0.972) translateY(8px);
+  }
+  55% {
+    opacity: 1;
+    transform: perspective(2200px) scale(1.004) translateY(-1px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(2200px) scale(1) translateY(0px);
+  }
+}
+
+.open-book-enter {
+  animation: book-open-enter 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+@keyframes promo-ken-burns-a {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.075) translate3d(-1.5%, -1%, 0);
+  }
+}
+
+@keyframes promo-ken-burns-b {
+  0% {
+    transform: scale(1.06) translate3d(1%, -0.5%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(-1%, 0.8%, 0);
+  }
+}
+
+@keyframes promo-scene-fade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes promo-mini-leaf {
+  0%, 16% {
+    transform: perspective(700px) rotateY(0deg);
+  }
+  52%, 68% {
+    transform: perspective(700px) rotateY(-172deg);
+  }
+  100% {
+    transform: perspective(700px) rotateY(0deg);
+  }
+}
+
+@keyframes promo-wave-bar {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes tour-spotlight-glow {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.015);
+  }
+}
+
+.promo-kb-a {
+  animation: promo-ken-burns-a 11s ease-out forwards;
+  will-change: transform;
+}
+
+.promo-kb-b {
+  animation: promo-ken-burns-b 11s ease-out forwards;
+  will-change: transform;
+}
+
+.promo-scene-enter {
+  animation: promo-scene-fade 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.promo-mini-leaf-turn {
+  transform-origin: right center;
+  transform-style: preserve-3d;
+  animation: promo-mini-leaf 4.8s cubic-bezier(0.32, 0.06, 0.22, 1) infinite;
+}
+
+.promo-wave-bar {
+  transform-origin: center;
+  animation: promo-wave-bar 1.3s ease-in-out infinite;
+}
+
+.tour-spotlight-ring {
+  animation: tour-spotlight-glow 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .open-book-enter,
+  .open-book-leaf-next,
+  .open-book-leaf-prev,
+  .open-book-leaf-shade-front,
+  .open-book-leaf-shade-back,
+  .open-book-curl-ridge-next,
+  .open-book-curl-ridge-prev,
+  .open-book-cast-next,
+  .open-book-cast-prev,
+  .open-book-uncover-diag-next,
+  .open-book-uncover-diag-prev,
+  .open-book-single-peel-next,
+  .open-book-single-close-prev,
+  .promo-kb-a,
+  .promo-kb-b,
+  .promo-scene-enter,
+  .promo-mini-leaf-turn,
+  .promo-wave-bar,
+  .tour-spotlight-ring {
+    animation: none !important;
+  }
 }

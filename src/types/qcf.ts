@@ -30,5 +30,7 @@ export interface QcfPageData {
   surah_numbers: number[];
   is_opening_page: boolean;
   total_lines: number;
+  /** When ayah 1 starts on line 2 and the surah header belongs on line 15 of the previous page */
+  split_surah_top?: number;
   lines: QcfPageLine[];
 }

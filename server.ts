@@ -1215,8 +1215,12 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
   }
 
   try {
-    const url = `https://api.quran.com/api/v4/verses/by_page/${pageNum}?words=true&word_fields=code_v2,code_v1,line_number,text_uthmani,position,page_number,char_type_name&per_page=50`;
-    const resp = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    const qdcUrl = `https://api.qurancdn.com/api/qdc/verses/by_page/${pageNum}?mushaf=1&words=true&word_fields=code_v2,code_v1,line_number,text_uthmani,position,page_number,char_type_name&per_page=50`;
+    let resp = await fetch(qdcUrl, { signal: AbortSignal.timeout(12000) });
+    if (!resp.ok) {
+      const fallbackUrl = `https://api.quran.com/api/v4/verses/by_page/${pageNum}?words=true&word_fields=code_v2,code_v1,line_number,text_uthmani,position,page_number,v2_page,char_type_name&per_page=50`;
+      resp = await fetch(fallbackUrl, { signal: AbortSignal.timeout(12000) });
+    }
     if (!resp.ok) {
       return res.status(502).json({ error: 'تعذر جلب إحداثيات الصفحة من واجهة Quran Foundation.' });
     }
@@ -1227,34 +1231,81 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
     }
 
     const lineWordsMap = new Map<number, any[]>();
+    const seenTokens = new Set<string>();
     const surahNumbersSet = new Set<number>();
     const specialLines = new Map<number, { type: 'surah_header' | 'bismillah'; surah_number: number }>();
+    let splitSurahTop: number | undefined;
+
+    // Exact 18 Madinah Mushaf (1421 AH / QCF V2 / mushaf=1) pages where line 15 holds the surah header banner
+    // of the NEXT page's surah (verified across all 114 surahs: ayah 1 begins on line 2 of page+1, bismillah on line 1).
+    const SPLIT_HEADER_NEXT_SURAH_BY_PREV_PAGE: Record<number, number> = {
+      76: 4,   // النساء
+      207: 10, // يونس
+      331: 22, // الحج
+      341: 23, // المؤمنون
+      349: 24, // النور
+      366: 26, // الشعراء
+      376: 27, // النمل
+      414: 32, // السجدة
+      417: 33, // الأحزاب
+      445: 37, // الصافات
+      452: 38, // ص
+      498: 45, // الجاثية
+      506: 47, // محمد
+      525: 53, // النجم
+      548: 60, // الممتحنة
+      555: 64, // التغابن
+      557: 65, // الطلاق
+      584: 80, // عبس
+    };
+
+    let firstActualVerseOnPage: any = null;
 
     for (const v of verses) {
       const verseKey: string = String(v?.verse_key || '1:1');
       const [sStr, aStr] = verseKey.split(':');
       const surahNumber = Number(sStr || 1);
       const ayahNumber = Number(aStr || 1);
+
+      const rawWords: any[] = Array.isArray(v?.words) ? v.words : [];
+      // Strictly keep ONLY words belonging to this exact QCF V2 page number (prevents cross-page overflow!)
+      const wordsOnThisPage = rawWords.filter((w) => {
+        const wPage = Number(w?.v2_page || w?.page_number || pageNum);
+        return wPage === pageNum;
+      });
+      if (wordsOnThisPage.length === 0) continue;
+
+      if (!firstActualVerseOnPage) firstActualVerseOnPage = v;
       surahNumbersSet.add(surahNumber);
 
-      const words: any[] = Array.isArray(v?.words) ? v.words : [];
-      if (ayahNumber === 1 && words.length > 0) {
-        const firstLine = Number(words[0]?.line_number || 1);
-        const hasBismillah = surahNumber !== 1 && surahNumber !== 9;
-        if (hasBismillah) {
-          if (firstLine - 2 >= 1) {
-            specialLines.set(firstLine - 2, { type: 'surah_header', surah_number: surahNumber });
+      if (ayahNumber === 1) {
+        const firstWordOnPage = wordsOnThisPage[0];
+        // Only treat as Surah start if word #1 is actually on this page
+        if (Number(firstWordOnPage?.position || 1) === 1) {
+          const firstLine = Number(firstWordOnPage?.line_number || 1);
+          const hasBismillah = surahNumber !== 1 && surahNumber !== 9;
+          if (hasBismillah) {
+            if (firstLine - 2 >= 1) {
+              specialLines.set(firstLine - 2, { type: 'surah_header', surah_number: surahNumber });
+            } else if (firstLine === 2 && pageNum > 1) {
+              // Surah header sits on line 15 of the preceding page; expose split_surah_top for single-page mobile view
+              splitSurahTop = surahNumber;
+            }
+            if (firstLine - 1 >= 1) {
+              specialLines.set(firstLine - 1, { type: 'bismillah', surah_number: surahNumber });
+            }
+          } else if (firstLine - 1 >= 1) {
+            specialLines.set(firstLine - 1, { type: 'surah_header', surah_number: surahNumber });
           }
-          if (firstLine - 1 >= 1) {
-            specialLines.set(firstLine - 1, { type: 'bismillah', surah_number: surahNumber });
-          }
-        } else if (firstLine - 1 >= 1) {
-          specialLines.set(firstLine - 1, { type: 'surah_header', surah_number: surahNumber });
         }
       }
 
-      for (const w of words) {
+      for (const w of wordsOnThisPage) {
         const lineNum = Number(w?.line_number || 1);
+        const dedupeKey = `${verseKey}:${w?.position}:${w?.id}`;
+        if (seenTokens.has(dedupeKey)) continue;
+        seenTokens.add(dedupeKey);
+
         const token = {
           id: Number(w?.id || 0),
           position: Number(w?.position || 0),
@@ -1273,8 +1324,14 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
       }
     }
 
+    // Place next page's surah header banner on empty line 15 (matches printed Madinah Mushaf 1421 AH)
+    const nextSurahHeaderOnLine15 = SPLIT_HEADER_NEXT_SURAH_BY_PREV_PAGE[pageNum];
+    if (nextSurahHeaderOnLine15 && !(lineWordsMap.get(15)?.length)) {
+      specialLines.set(15, { type: 'surah_header', surah_number: nextSurahHeaderOnLine15 });
+    }
+
     const isOpeningPage = pageNum === 1 || pageNum === 2;
-    const maxLine = isOpeningPage ? 8 : 15;
+    const maxLine = 15;
     const lines: any[] = [];
 
     for (let ln = 1; ln <= maxLine; ln++) {
@@ -1299,8 +1356,8 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
           type: 'words',
           words,
         });
-      } else if (isOpeningPage && ln > 8) {
-        // skip unused opening lines
+      } else if (isOpeningPage) {
+        // Omit empty top lines on illuminated opening pages 1–2 so content centers naturally
       } else {
         lines.push({
           line_number: ln,
@@ -1310,7 +1367,7 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
       }
     }
 
-    const firstVerse = verses[0];
+    const firstVerse = firstActualVerseOnPage || verses[0];
     const pageData = {
       page_number: pageNum,
       juz_number: Number(firstVerse?.juz_number || 1),
@@ -1319,6 +1376,7 @@ app.get('/api/quran/qcf/page/:pageNumber', async (req, res) => {
       surah_numbers: Array.from(surahNumbersSet),
       is_opening_page: isOpeningPage,
       total_lines: lines.length,
+      ...(splitSurahTop ? { split_surah_top: splitSurahTop } : {}),
       lines,
     };
 

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Eye,
   EyeOff,
   HelpCircle,
+  ListChecks,
   Loader2,
   Maximize2,
   Mic,
@@ -13,6 +15,7 @@ import {
   SkipForward,
   Square,
   Type,
+  Volume2,
   Waves,
 } from 'lucide-react';
 import type {
@@ -42,6 +45,10 @@ import {
 } from '../lib/aiCache';
 import { QcfMadinahPage } from './QcfMadinahPage';
 import { TasmiLevelSelector } from './TasmiLevelSelector';
+import { MicClarityMeter } from './MicClarityMeter';
+import { TasmiExamPanel } from './TasmiExamPanel';
+import { locateRecitedAyah } from '../lib/quranLocator';
+import { useQuranAudio } from '../contexts/QuranAudioContext';
 import { getTasmiLevelMeta, getTasmiPaceMeta, useTasmiSettings } from '../lib/tasmiSettings';
 
 interface SpeechRecognitionAlternativeLike {
@@ -105,7 +112,7 @@ interface TasmiViewProps {
   mushafCustom?: MushafCustomization;
 }
 
-type TasmiInputMode = 'live' | 'audio' | 'text';
+type TasmiInputMode = 'live' | 'exam' | 'text' | 'audio';
 
 export function TasmiView({
   surah,
@@ -131,6 +138,13 @@ export function TasmiView({
   const [peekAll, setPeekAll] = useState(false);
   const [tasmiFullscreen, setTasmiFullscreen] = useState(false);
   const [tasmiChromeVisible, setTasmiChromeVisible] = useState(true);
+  const { playQueue: playGlobalAudioQueue } = useQuranAudio();
+  const [autoLocateMode, setAutoLocateMode] = useState(false);
+  const [autoLocateStatus, setAutoLocateStatus] = useState('');
+  const autoLocateModeRef = useRef(false);
+  const locatingRef = useRef(false);
+  const autoFlippingPageRef = useRef(false);
+  autoLocateModeRef.current = autoLocateMode;
   const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
   const tasmiLevelRef = useRef(tasmiLevel);
   const tasmiPaceRef = useRef(tasmiPace);
@@ -286,21 +300,65 @@ export function TasmiView({
     setMatchState(next);
   }, [typedText, inputMode, pageWords, allowBismillahSkip, tasmiLevel, tasmiPace]);
 
-  // Auto-run full server-side Tasmi correction as soon as the entire page is finished in live voice mode
+  // Auto-flip to the next page during live voice Tasmi (or evaluate when reaching page 604)
   useEffect(() => {
     if (
       inputMode === 'live' &&
       isListening &&
       matchState.finished &&
       pageWords.length > 0 &&
-      !autoEvaluatedRef.current
+      !autoLocateMode
     ) {
-      autoEvaluatedRef.current = true;
-      stopLiveListening();
-      void submitAutoEvaluation(matchState.spokenTokensHistory.join(' '));
+      if (pageNumber < 604 && !autoFlippingPageRef.current) {
+        autoFlippingPageRef.current = true;
+        setAutoLocateStatus(`أحسنت! جارٍ تقليب الصفحة إلى ص ${toArabicDigits(pageNumber + 1)}...`);
+        const t = window.setTimeout(() => {
+          committedTokensRef.current = [];
+          const fresh = createInitialMatchState();
+          finalMatchRef.current = fresh;
+          autoEvaluatedRef.current = false;
+          setMatchState(fresh);
+          setInterimText('');
+          setPageNumber((p) => Math.min(604, p + 1));
+          autoFlippingPageRef.current = false;
+          window.setTimeout(() => setAutoLocateStatus(''), 2400);
+        }, 700);
+        return () => window.clearTimeout(t);
+      }
+      if (pageNumber >= 604 && !autoEvaluatedRef.current) {
+        autoEvaluatedRef.current = true;
+        stopLiveListening();
+        void submitAutoEvaluation(matchState.spokenTokensHistory.join(' '));
+      }
     }
+    return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matchState.finished, isListening, inputMode, pageWords.length]);
+  }, [matchState.finished, isListening, inputMode, pageWords.length, pageNumber, autoLocateMode]);
+
+  function playSheikhForVerse(verseKey?: string) {
+    if (!verseKey) return;
+    const [sStr, aStr] = verseKey.split(':');
+    const sNum = Number(sStr);
+    const aNum = Number(aStr);
+    if (!Number.isInteger(sNum) || !Number.isInteger(aNum) || sNum < 1 || aNum < 1) return;
+    const sName =
+      allSurahs.find((s) => s.number === sNum)?.name ||
+      (sNum === surah.number ? surah.name : `سورة ${toArabicDigits(sNum)}`);
+    playGlobalAudioQueue(
+      [
+        {
+          surahNumber: sNum,
+          ayahNumber: aNum,
+          surahName: sName,
+          reciterId: 'alafasy',
+          pageNumber,
+          surahTotalAyahs: allSurahs.find((s) => s.number === sNum)?.numberOfAyahs,
+        },
+      ],
+      0,
+      { reciterId: 'alafasy', continueInSurah: false }
+    );
+  }
 
   const handlePageLoaded = useCallback((loaded: QcfPageData) => {
     setQcfPage((prev) => (prev?.page_number === loaded.page_number ? prev : loaded));
@@ -361,6 +419,35 @@ export function TasmiView({
         const interimTokens = tokenizeArabicWords(interimParts.join(' '));
 
         const combinedFinalTokens = [...committedTokensRef.current, ...newFinalTokens];
+
+        // Free-Recitation Auto-Locate: find recited ayah across entire Quran and jump right to its page
+        if (autoLocateModeRef.current) {
+          const probe = [...combinedFinalTokens, ...interimTokens].join(' ').trim();
+          setInterimText(probe);
+          if (!locatingRef.current && tokenizeArabicWords(probe).length >= 2) {
+            locatingRef.current = true;
+            setAutoLocateStatus('جارٍ تحديد الموضع من القرآن الكريم...');
+            void locateRecitedAyah(probe)
+              .then((found) => {
+                if (!found || !autoLocateModeRef.current) {
+                  setAutoLocateStatus('واصل القراءة بوضوح لتحديد الآية...');
+                  return;
+                }
+                autoLocateModeRef.current = false;
+                setAutoLocateMode(false);
+                setAutoLocateStatus(`تم الفتح على ${found.surahName} — آية ${toArabicDigits(found.ayah)} (ص ${toArabicDigits(found.page)})`);
+                committedTokensRef.current = [];
+                finalMatchRef.current = createInitialMatchState();
+                setMatchState(createInitialMatchState());
+                if (found.page !== pageNumber) setPageNumber(found.page);
+                window.setTimeout(() => setAutoLocateStatus(''), 4000);
+              })
+              .finally(() => {
+                locatingRef.current = false;
+              });
+          }
+          return;
+        }
 
         // Commit finalized tokens with automatic wrong-word checking
         if (combinedFinalTokens.length > finalMatchRef.current.lastProcessedTokenCount) {
@@ -733,7 +820,7 @@ export function TasmiView({
       <div
         role="tablist"
         aria-label="طريقة التسميع"
-        className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] max-w-2xl"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-xl bg-[var(--bg-subtle)] max-w-3xl"
       >
         <button
           type="button"
@@ -751,7 +838,27 @@ export function TasmiView({
           }`}
         >
           <Waves className="w-4 h-4 shrink-0" />
-          <span>مباشر · إظهار كلمة كلمة</span>
+          <span>مباشر · كلمة كلمة</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={inputMode === 'exam'}
+          onClick={() => {
+            stopLiveListening();
+            if (isRecording) stopAudioRecording();
+            setInputMode('exam');
+            setErrorMsg('');
+          }}
+          className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 rounded-lg text-xs sm:text-sm font-medium transition-colors ${
+            inputMode === 'exam'
+              ? 'bg-[var(--bg-surface)] text-[#1C5A3C] dark:text-[#7FD1A6] shadow-sm font-semibold'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          }`}
+        >
+          <ListChecks className="w-4 h-4 shrink-0" />
+          <span>الاختبار (أكمل)</span>
         </button>
 
         <button
@@ -771,7 +878,7 @@ export function TasmiView({
           }`}
         >
           <Type className="w-4 h-4 shrink-0" />
-          <span>كتابي حي على الصفحة</span>
+          <span>كتابي حي</span>
         </button>
 
         <button
@@ -794,8 +901,20 @@ export function TasmiView({
         </button>
       </div>
 
+      {/* Exam Mode Panel (ربع / جزء / سورة / القرآن كاملاً) */}
+      {inputMode === 'exam' && (
+        <TasmiExamPanel
+          currentSurahNumber={surah.number}
+          allSurahs={allSurahs}
+          onJumpToPage={(p) => {
+            setPageNumber(p);
+            setInputMode('live');
+          }}
+        />
+      )}
+
       {/* Main Split: Blank-Page QCF V2 Mushaf (Centerpiece) + Live Controls & Correction Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className={inputMode === 'exam' ? 'hidden' : 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'}>
         {/* Live Blank Madinah Mushaf Page */}
         <section className="lg:col-span-7 flex flex-col items-center gap-3">
           <div className="w-full max-w-[660px] flex items-center justify-end">
@@ -937,19 +1056,13 @@ export function TasmiView({
             {inputMode === 'live' && (
               <div className="space-y-4 border-t border-[var(--border-hairline)] pt-4">
                 <div className="flex flex-col items-center text-center gap-3">
-                  <div className="h-10 flex items-center justify-center gap-1.5" aria-hidden="true">
-                    {Array.from({ length: 9 }).map((_, idx) => (
-                      <span
-                        key={idx}
-                        className={`w-1.5 rounded-full transition-colors ${
-                          isListening
-                            ? 'bg-[#1C5A3C] dark:bg-[#57C792] animate-mic-bar h-9'
-                            : 'bg-[var(--border-strong)] h-2.5'
-                        }`}
-                        style={isListening ? { animationDelay: `${idx * 85}ms` } : undefined}
-                      />
-                    ))}
-                  </div>
+                  <MicClarityMeter active={isListening} />
+
+                  {autoLocateStatus && (
+                    <p className="text-xs font-bold text-[#1C5A3C] dark:text-[#7FD1A6] bg-[var(--bg-accent-soft)] rounded-lg px-3 py-1.5 w-full">
+                      {autoLocateStatus}
+                    </p>
+                  )}
 
                   <p className="text-xs text-[var(--ink-secondary)]">
                     {isListening ? (
@@ -1012,16 +1125,37 @@ export function TasmiView({
                     )}
                   </div>
 
-                  {/* Quick Hint / Skip Controls */}
+                  {/* Quick Hint / Skip / Free Auto-Locate Controls */}
                   {!matchState.finished && totalWords > 0 && (
                     <div className="flex flex-wrap items-center justify-center gap-2 w-full">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (autoLocateMode) {
+                            setAutoLocateMode(false);
+                            setAutoLocateStatus('');
+                          } else {
+                            setAutoLocateMode(true);
+                            setAutoLocateStatus('اقرأ أي آية وسيفتح التطبيق تلقائياً على موضعها...');
+                            if (!isListening) startLiveRecognition();
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl text-xs font-bold transition-colors ${
+                          autoLocateMode
+                            ? 'bg-[#B88E3B] text-white'
+                            : 'bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6]'
+                        }`}
+                      >
+                        <Compass className="w-3.5 h-3.5" />
+                        <span>{autoLocateMode ? 'إلغاء التحديد التلقائي' : 'تسميع حر (حدد الموضع)'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={revealNextWordHint}
                         className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-[var(--bg-brass-soft)] text-[var(--accent-brass)] text-xs font-medium"
                       >
                         <HelpCircle className="w-3.5 h-3.5" />
-                        <span>تلميح (إظهار كلمة)</span>
+                        <span>تلميح</span>
                       </button>
                       <button
                         type="button"
@@ -1029,7 +1163,7 @@ export function TasmiView({
                         className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-xs font-medium"
                       >
                         <SkipForward className="w-3.5 h-3.5" />
-                        <span>تخطّي الكلمة</span>
+                        <span>تخطّي</span>
                       </button>
                     </div>
                   )}
@@ -1134,12 +1268,22 @@ export function TasmiView({
                   </p>
                 )}
                 {matchState.lastFeedback.status === 'wrong' && (
-                  <div className="space-y-1">
-                    <p className="font-semibold">
-                      {matchState.lastFeedback.issueKind === 'tashkeel'
-                        ? '≠ تنبيه تشكيل — راجع الحركة وأعد النطق:'
-                        : '≠ تنبيه وتصحيح تلقائي — أعد نطق الكلمة:'}
-                    </p>
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold">
+                        {matchState.lastFeedback.issueKind === 'tashkeel'
+                          ? '≠ تنبيه تشكيل — راجع الحركة وأعد النطق:'
+                          : '≠ تنبيه وتصحيح تلقائي — أعد نطق الكلمة:'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => playSheikhForVerse(matchState.lastFeedback?.verseKey)}
+                        className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-lg bg-[#1C5A3C] text-white text-[11px] font-bold hover:bg-[#15452E]"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>استمع للشيخ</span>
+                      </button>
+                    </div>
                     <p className="flex items-center justify-between gap-2">
                       <span>
                         نطقت: <strong className="font-quran text-lg line-through">{matchState.lastFeedback.spokenText}</strong>

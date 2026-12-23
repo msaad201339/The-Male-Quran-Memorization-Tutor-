@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  Bell,
+  BellOff,
   Bookmark,
   BookOpen,
   CalendarCheck,
@@ -41,6 +43,12 @@ import type { RecallMode } from '../types/quran';
 import type { AppRoute } from './TopNav';
 import type { IndexDrawerTab } from './MushafIndexDrawer';
 import { TasmiLevelSelector } from './TasmiLevelSelector';
+import {
+  loadReminderPrefs,
+  REMINDER_AWAY_OPTIONS,
+  saveReminderPrefs,
+  type ReminderPrefs,
+} from './GentleReminderToast';
 
 export type MenuPanel =
   | 'root'
@@ -51,6 +59,7 @@ export type MenuPanel =
   | 'reciters'
   | 'speed'
   | 'tasmi_memorize'
+  | 'notifications'
   | 'more';
 
 export const PLAYBACK_SPEED_LEVELS: { rate: number; label: string; desc: string }[] = [
@@ -127,6 +136,7 @@ const PANEL_TITLES: Record<MenuPanel, string> = {
   reciters: 'اختيار القارئ',
   speed: 'سرعة القراءة',
   tasmi_memorize: 'الحفظ والتسميع الحي',
+  notifications: 'إشعارات التذكير والذكر',
   more: 'الأقسام والحساب',
 };
 
@@ -181,10 +191,53 @@ export function QuranMainMenu({
 }: QuranMainMenuProps) {
   const [panel, setPanel] = useState<MenuPanel>('root');
   const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
+  const [remPrefs, setRemPrefs] = useState<ReminderPrefs>(() => loadReminderPrefs());
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'default'
+  );
+
+  function updateMenuRemPrefs(patch: Partial<ReminderPrefs>) {
+    setRemPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveReminderPrefs(next, true);
+      return next;
+    });
+  }
+
+  async function toggleMenuDeviceNotifications() {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (remPrefs.nativeNotifications) {
+      updateMenuRemPrefs({ nativeNotifications: false });
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setNotifPerm('granted');
+      updateMenuRemPrefs({ nativeNotifications: true, enabled: true });
+      return;
+    }
+    if (Notification.permission !== 'denied') {
+      try {
+        const res = await Notification.requestPermission();
+        setNotifPerm(res);
+        if (res === 'granted') {
+          updateMenuRemPrefs({ nativeNotifications: true, enabled: true });
+        }
+      } catch {
+        // ignore
+      }
+    } else {
+      setNotifPerm('denied');
+    }
+  }
 
   useEffect(() => {
     if (!open) {
       setPanel('root');
+    } else {
+      setRemPrefs(loadReminderPrefs());
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotifPerm(Notification.permission);
+      }
     }
   }, [open]);
 
@@ -343,6 +396,23 @@ export function QuranMainMenu({
                   <span className="flex items-center gap-2.5">
                     <Bookmark className="w-4 h-4 text-[#B88E3B]" fill={isCurrentPageBookmarked ? '#B88E3B' : 'none'} />
                     <span>{isCurrentPageBookmarked ? 'إزالة علامة الصفحة' : 'حفظ علامة لهذه الصفحة'}</span>
+                  </span>
+                </button>
+
+                <button type="button" onClick={() => setPanel('notifications')} className={rowBtnClass}>
+                  <span className="flex items-center gap-2.5">
+                    {remPrefs.enabled ? (
+                      <Bell className="w-4 h-4 text-[#B88E3B]" />
+                    ) : (
+                      <BellOff className="w-4 h-4 text-[var(--ink-muted)]" />
+                    )}
+                    <span>إشعارات التذكير والذكر</span>
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--ink-muted)]">
+                      {remPrefs.enabled ? 'مفعّلة' : 'متوقفة'}
+                    </span>
+                    <ChevronLeft className="w-4 h-4 text-[var(--ink-muted)]" />
                   </span>
                 </button>
 
@@ -861,6 +931,100 @@ export function QuranMainMenu({
                   </span>
                 </button>
               </>
+            )}
+
+            {panel === 'notifications' && (
+              <div className="p-1.5 space-y-2.5 text-xs">
+                <p className="text-[11px] leading-relaxed text-[var(--ink-muted)] bg-[var(--bg-subtle)]/75 rounded-xl p-2.5">
+                  لا تظهر الإشعارات أثناء القراءة؛ بل فقط عند فتح الشاشة أو بعد عدم دخولك للتطبيق للمدة المختارة (بعد السماح بها).
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => updateMenuRemPrefs({ enabled: !remPrefs.enabled })}
+                  className={rowBtnClass}
+                >
+                  <span className="flex items-center gap-2">
+                    {remPrefs.enabled ? (
+                      <Bell className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                    ) : (
+                      <BellOff className="w-4 h-4 text-[var(--ink-muted)]" />
+                    )}
+                    <span>تفعيل التذكير بالقراءة والذكر</span>
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      remPrefs.enabled ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    {remPrefs.enabled ? 'مفعّل' : 'ملغى'}
+                  </span>
+                </button>
+
+                <div className="space-y-1.5 px-1">
+                  <p className="text-[11px] font-bold text-[var(--ink-muted)]">
+                    المدة المتباعدة قبل التذكير عند عدم الفتح
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {REMINDER_AWAY_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.minutes}
+                        type="button"
+                        onClick={() => updateMenuRemPrefs({ idleReturnMinutes: opt.minutes })}
+                        className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                          remPrefs.idleReturnMinutes === opt.minutes
+                            ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {typeof window !== 'undefined' && 'Notification' in window && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleMenuDeviceNotifications()}
+                    className={rowBtnClass}
+                  >
+                    <span>إشعارات الجهاز عند فتح الشاشة</span>
+                    <span className="text-[11px] font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">
+                      {notifPerm === 'denied'
+                        ? 'مرفوضة'
+                        : remPrefs.nativeNotifications
+                        ? 'مسموح'
+                        : 'سماح'}
+                    </span>
+                  </button>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5 px-1 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => updateMenuRemPrefs({ includeQuran: !remPrefs.includeQuran })}
+                    className={`min-h-[34px] rounded-lg text-[11px] font-bold border ${
+                      remPrefs.includeQuran
+                        ? 'bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] border-[#1C5A3C]/40'
+                        : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)] border-[var(--border-hairline)]'
+                    }`}
+                  >
+                    {remPrefs.includeQuran ? '✓ ' : ''}تذكير القراءة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateMenuRemPrefs({ includeDhikr: !remPrefs.includeDhikr })}
+                    className={`min-h-[34px] rounded-lg text-[11px] font-bold border ${
+                      remPrefs.includeDhikr
+                        ? 'bg-[var(--bg-brass-soft)] text-[#9C762F] dark:text-[#E8C57B] border-[#B88E3B]/40'
+                        : 'bg-[var(--bg-subtle)] text-[var(--ink-muted)] border-[var(--border-hairline)]'
+                    }`}
+                  >
+                    {remPrefs.includeDhikr ? '✓ ' : ''}حثّ على الذكر
+                  </button>
+                </div>
+              </div>
             )}
 
             {panel === 'more' && (

@@ -17,9 +17,24 @@ import {
 
 const STORAGE_KEY = 'rattil_gentle_reminders_v2';
 const OPEN_SETTINGS_EVENT = 'rattil:open-reminder-settings';
+export const REMINDER_PREFS_CHANGED_EVENT = 'rattil:reminder-prefs-changed';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-interface ReminderPrefs {
+export interface ReminderAwayOption {
+  minutes: number;
+  label: string;
+  shortLabel: string;
+}
+
+export const REMINDER_AWAY_OPTIONS: ReminderAwayOption[] = [
+  { minutes: 60, label: 'بعد ساعة', shortLabel: 'ساعة' },
+  { minutes: 360, label: 'بعد ٦ ساعات', shortLabel: '٦ ساعات' },
+  { minutes: 1440, label: 'بعد يوم', shortLabel: 'يوم' },
+  { minutes: 4320, label: 'بعد ٣ أيام', shortLabel: '٣ أيام' },
+  { minutes: 10080, label: 'بعد أسبوع', shortLabel: 'أسبوع' },
+];
+
+export interface ReminderPrefs {
   enabled: boolean;
   /** Minimum minutes away/background before sending a gentle unlock/return reminder */
   idleReturnMinutes: number;
@@ -33,7 +48,7 @@ interface ReminderPrefs {
 
 const DEFAULT_PREFS: ReminderPrefs = {
   enabled: true,
-  idleReturnMinutes: 30,
+  idleReturnMinutes: 1440,
   includeQuran: true,
   includeDhikr: true,
   nativeNotifications: false,
@@ -41,7 +56,7 @@ const DEFAULT_PREFS: ReminderPrefs = {
   lastActiveAt: Date.now(),
 };
 
-function loadPrefs(): ReminderPrefs {
+export function loadReminderPrefs(): ReminderPrefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PREFS, lastActiveAt: Date.now() };
@@ -49,9 +64,9 @@ function loadPrefs(): ReminderPrefs {
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
       idleReturnMinutes:
-        typeof parsed.idleReturnMinutes === 'number' && parsed.idleReturnMinutes >= 5
+        typeof parsed.idleReturnMinutes === 'number' && parsed.idleReturnMinutes >= 60
           ? parsed.idleReturnMinutes
-          : 30,
+          : 1440,
       includeQuran: typeof parsed.includeQuran === 'boolean' ? parsed.includeQuran : true,
       includeDhikr: typeof parsed.includeDhikr === 'boolean' ? parsed.includeDhikr : true,
       nativeNotifications:
@@ -70,12 +85,23 @@ function loadPrefs(): ReminderPrefs {
   }
 }
 
-function savePrefs(prefs: ReminderPrefs): void {
+export function saveReminderPrefs(prefs: ReminderPrefs, notify = true): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    if (notify && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(REMINDER_PREFS_CHANGED_EVENT, { detail: prefs }));
+    }
   } catch {
     // ignore storage errors
   }
+}
+
+function loadPrefs(): ReminderPrefs {
+  return loadReminderPrefs();
+}
+
+function savePrefs(prefs: ReminderPrefs): void {
+  saveReminderPrefs(prefs, false);
 }
 
 function formatDaysAwayLabel(awayMs: number): string {
@@ -146,8 +172,6 @@ interface GentleReminderToastProps {
   paused?: boolean;
   onOpenMushaf?: () => void;
 }
-
-const AWAY_OPTIONS = [15, 30, 60, 120];
 
 export function GentleReminderToast({
   paused = false,
@@ -236,13 +260,25 @@ export function GentleReminderToast({
     [pickReturnReminder, pickVirtueReminder]
   );
 
-  // Open settings listener (from customize drawer)
+  // Open settings listener (from customize drawer) & sync from main menu controls
   useEffect(() => {
     const onOpenSettings = () => {
       setSettingsOpen(true);
     };
+    const onPrefsChanged = () => {
+      const fresh = loadReminderPrefs();
+      setPrefs(fresh);
+      if (!fresh.enabled) setActiveReminder(null);
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setPermissionState(Notification.permission);
+      }
+    };
     window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
-    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+    window.addEventListener(REMINDER_PREFS_CHANGED_EVENT, onPrefsChanged);
+    return () => {
+      window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
+      window.removeEventListener(REMINDER_PREFS_CHANGED_EVENT, onPrefsChanged);
+    };
   }, []);
 
   // On app open: evaluate how long since last usage (NEVER shows periodic popups while actively using!)
@@ -577,20 +613,20 @@ export function GentleReminderToast({
             </button>
 
             <div className="space-y-1.5">
-              <p className="text-[11px] font-bold text-[var(--ink-muted)]">مدة الغياب قبل التذكير اللطيف</p>
-              <div className="grid grid-cols-4 gap-1.5">
-                {AWAY_OPTIONS.map((min) => (
+              <p className="text-[11px] font-bold text-[var(--ink-muted)]">الفاصل الزمني للتذكير عند عدم الفتح</p>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                {REMINDER_AWAY_OPTIONS.map((opt) => (
                   <button
-                    key={min}
+                    key={opt.minutes}
                     type="button"
-                    onClick={() => updatePrefs({ idleReturnMinutes: min })}
-                    className={`min-h-[34px] rounded-lg text-[11px] font-bold border transition-colors ${
-                      prefs.idleReturnMinutes === min
+                    onClick={() => updatePrefs({ idleReturnMinutes: opt.minutes })}
+                    className={`min-h-[34px] px-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                      prefs.idleReturnMinutes === opt.minutes
                         ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
                         : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
                     }`}
                   >
-                    {min >= 60 ? `${min / 60} س` : `${min} د`}
+                    {opt.shortLabel}
                   </button>
                 ))}
               </div>

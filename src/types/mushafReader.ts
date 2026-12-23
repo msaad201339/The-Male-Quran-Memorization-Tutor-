@@ -1,6 +1,11 @@
 export type ThemeMode = 'auto' | 'light' | 'dark';
 
-export type MushafEngine = 'qcf-v2' | 'maknon-hd' | 'maknon-std' | 'interactive' | 'mutashabihat';
+export type MushafEngine =
+  | 'qcf-v2'
+  | 'maknon-hd'
+  | 'maknon-std'
+  | 'interactive'
+  | 'mutashabihat';
 
 export type ReaderOrientation = 'portrait' | 'landscape';
 

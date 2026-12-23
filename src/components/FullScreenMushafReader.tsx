@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { MadinahAyahData, MadinahPageData, SurahSummary } from '../types/quran';
 import { QcfMadinahPage } from './QcfMadinahPage';
+import { OpenBookFrame } from './OpenBookFrame';
 import type {
   MushafCustomization,
   MushafEngine,
@@ -561,14 +562,58 @@ export function FullScreenMushafReader({
             maxWidth: 'none',
           }}
         >
-          <div
-            className={`grid gap-1 sm:gap-2 rounded-lg overflow-hidden shadow-2xl ${
-              displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
-            }`}
-            style={{ backgroundColor: effectiveMarginBg }}
+          <OpenBookFrame
+            pageNumber={pageNumber}
+            isSpread={displayedPages.length === 2}
+            displayedPages={displayedPages}
+            pageBg={effectivePageBg}
+            darkMode={darkMode}
+            renderPage={(pNum, side) =>
+              engine === 'qcf-v2' ||
+              engine === 'interactive' ||
+              engine === 'mutashabihat' ? (
+                <QcfMadinahPage
+                  key={pNum}
+                  pageNumber={pNum}
+                  allSurahs={allSurahs}
+                  pageBg={effectivePageBg}
+                  textColor={effectiveTextColor}
+                  highlightColor={custom.highlightColor}
+                  bookmarkColor={custom.bookmarkColor}
+                  darkMode={darkMode}
+                  activeAyahKey={activeAyahKey}
+                  onChangePage={onChangePage}
+                  mutashabihatMode={engine === 'mutashabihat'}
+                  showTajweedColors={engine === 'interactive' && custom.highlightTajweed}
+                  highlightGharib={engine === 'interactive' && custom.highlightGharib}
+                  highlightAllahName={engine === 'interactive' && custom.highlightAllahName}
+                  onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
+                  spreadSide={side}
+                  onSelectWord={(word) => {
+                    const pData = pageCache[pNum];
+                    const match = pData?.ayahs.find(
+                      (a) =>
+                        a.surahNumber === word.surah_number &&
+                        a.numberInSurah === word.ayah_number
+                    );
+                    if (match) onSelectAyah(match);
+                  }}
+                />
+              ) : (
+                renderMaknonImagePage(pNum)
+              )
+            }
           >
+            <div
+              className={`grid gap-0 ${
+                displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
+              }`}
+              style={{ backgroundColor: effectivePageBg }}
+            >
             {displayedPages.map((pNum, idx) =>
-              engine === 'qcf-v2' || engine === 'interactive' || engine === 'mutashabihat' ? (
+              engine === 'qcf-v2' ||
+              engine === 'interactive' ||
+              engine === 'mutashabihat' ? (
                 <QcfMadinahPage
                   key={pNum}
                   pageNumber={pNum}
@@ -602,7 +647,8 @@ export function FullScreenMushafReader({
                 renderMaknonImagePage(pNum)
               )
             )}
-          </div>
+            </div>
+          </OpenBookFrame>
         </div>
       </div>
 

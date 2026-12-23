@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Compass,
   Copy,
   Eye,
   EyeOff,
@@ -28,6 +29,7 @@ import {
   SkipForward,
   Square,
   Sun,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
@@ -57,6 +59,7 @@ import {
 } from '../lib/liveMatcher';
 import { toArabicDigits } from '../lib/tajweed';
 import { QcfMadinahPage } from './QcfMadinahPage';
+import { OpenBookFrame } from './OpenBookFrame';
 import { QuranMainMenu } from './QuranMainMenu';
 import { MushafIndexDrawer, type IndexDrawerTab } from './MushafIndexDrawer';
 import { MushafCustomizeDrawer } from './MushafCustomizeDrawer';
@@ -66,6 +69,8 @@ import { RabtaExportModal } from './RabtaExportModal';
 import { copyVerifiedAyah } from '../lib/localQuran';
 import { getTasmiLevelMeta, getTasmiPaceMeta, useTasmiSettings } from '../lib/tasmiSettings';
 import { TasmiLevelSelector } from './TasmiLevelSelector';
+import { MicClarityMeter } from './MicClarityMeter';
+import { locateRecitedAyah } from '../lib/quranLocator';
 import { useQuranAudio, type QuranAudioTrack } from '../contexts/QuranAudioContext';
 import type { AppRoute } from './TopNav';
 
@@ -411,6 +416,8 @@ export function QuranFirstShell({
   const [tasmiError, setTasmiError] = useState('');
   const [matchState, setMatchState] = useState<LiveMatchState>(() => createInitialMatchState());
   const [tasmiSettingsOpen, setTasmiSettingsOpen] = useState(false);
+  const [autoLocateMode, setAutoLocateMode] = useState(false);
+  const [autoLocateStatus, setAutoLocateStatus] = useState('');
   const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -418,10 +425,14 @@ export function QuranFirstShell({
   const committedTokensRef = useRef<string[]>([]);
   const finalMatchRef = useRef<LiveMatchState>(createInitialMatchState());
   const pageWordsRef = useRef<QcfWord[]>([]);
+  const autoLocateModeRef = useRef(false);
+  const locatingInFlightRef = useRef(false);
+  const autoFlippingRef = useRef(false);
   const tasmiLevelRef = useRef(tasmiLevel);
   const tasmiPaceRef = useRef(tasmiPace);
   tasmiLevelRef.current = tasmiLevel;
   tasmiPaceRef.current = tasmiPace;
+  autoLocateModeRef.current = autoLocateMode;
 
   // Swipe & two-finger pinch-to-zoom tracking
   const touchStartX = useRef<number | null>(null);
@@ -674,6 +685,40 @@ export function QuranFirstShell({
         const interimTokens = tokenizeArabicWords(interimParts.join(' '));
         const combinedFinal = [...committedTokensRef.current, ...newFinalTokens];
 
+        // Free-Recitation Auto-Locate: detect recited verse from anywhere in the Quran and jump straight to its page
+        if (autoLocateModeRef.current) {
+          const probeText = [...combinedFinal, ...interimTokens].join(' ').trim();
+          setInterimText(probeText);
+          if (!locatingInFlightRef.current && tokenizeArabicWords(probeText).length >= 2) {
+            locatingInFlightRef.current = true;
+            setAutoLocateStatus('جارٍ تحديد الموضع من القرآن الكريم...');
+            void locateRecitedAyah(probeText)
+              .then((found) => {
+                if (!found || !autoLocateModeRef.current) {
+                  setAutoLocateStatus('واصل القراءة بوضوح لتحديد الآية...');
+                  return;
+                }
+                autoLocateModeRef.current = false;
+                setAutoLocateMode(false);
+                setAutoLocateStatus(`تم الفتح على ${found.surahName} — آية ${toArabicDigits(found.ayah)} (ص ${toArabicDigits(found.page)})`);
+                committedTokensRef.current = [];
+                finalMatchRef.current = createInitialMatchState();
+                setMatchState(createInitialMatchState());
+                if (found.page !== pageNumber) {
+                  setPageNumber(found.page);
+                }
+                window.setTimeout(() => setAutoLocateStatus(''), 4000);
+              })
+              .catch(() => {
+                setAutoLocateStatus('تعذر تحديد الموضع مؤقتاً، أعد المحاولة.');
+              })
+              .finally(() => {
+                locatingInFlightRef.current = false;
+              });
+          }
+          return;
+        }
+
         if (combinedFinal.length > finalMatchRef.current.lastProcessedTokenCount) {
           finalMatchRef.current = processTranscriptTokens(
             finalMatchRef.current,
@@ -738,7 +783,7 @@ export function QuranFirstShell({
     };
 
     bootRecognizer();
-  }, [allowBismillahSkip, stopLiveListening]);
+  }, [allowBismillahSkip, pageNumber, stopLiveListening]);
 
   function handleStartTasmi(autoListen = false) {
     pauseGlobalAudio();
@@ -748,13 +793,58 @@ export function QuranFirstShell({
     setChromeVisible(false);
     setEdgesVisible(false);
     setTasmiActive(true);
+    setAutoLocateMode(false);
+    setAutoLocateStatus('');
     resetTasmiMatch();
     if (autoListen) {
       window.setTimeout(() => startLiveListening(), 180);
     }
   }
 
+  function handleToggleAutoLocate() {
+    if (autoLocateMode) {
+      setAutoLocateMode(false);
+      setAutoLocateStatus('');
+      return;
+    }
+    pauseGlobalAudio();
+    setTasmiActive(true);
+    setAutoLocateMode(true);
+    setAutoLocateStatus('اقرأ أي آية من القرآن الكريم وسيفتح التطبيق على موضعها تلقائياً...');
+    if (!isListening) {
+      window.setTimeout(() => startLiveListening(), 120);
+    }
+  }
+
+  function playCorrectionSheikhAudio(verseKey?: string) {
+    if (!verseKey) return;
+    const [sStr, aStr] = verseKey.split(':');
+    const sNum = Number(sStr);
+    const aNum = Number(aStr);
+    if (!Number.isInteger(sNum) || !Number.isInteger(aNum) || sNum < 1 || aNum < 1) return;
+    const sName = surahNameMap.get(sNum) || `سورة ${toArabicDigits(sNum)}`;
+    playGlobalAudioQueue(
+      [
+        {
+          surahNumber: sNum,
+          ayahNumber: aNum,
+          surahName: sName,
+          reciterId: selectedReciter.id,
+          pageNumber,
+          surahTotalAyahs: allSurahs.find((s) => s.number === sNum)?.numberOfAyahs,
+        },
+      ],
+      0,
+      {
+        reciterId: selectedReciter.id,
+        continueInSurah: false,
+      }
+    );
+  }
+
   function handleExitTasmi() {
+    setAutoLocateMode(false);
+    setAutoLocateStatus('');
     resetTasmiMatch();
     setTasmiActive(false);
   }
@@ -774,12 +864,36 @@ export function QuranFirstShell({
     setMatchState(nextState);
   }
 
-  // Stop listening automatically when entire page is completed
+  // Auto-flip seamlessly to the next page during live Tasmi while keeping the microphone running!
   useEffect(() => {
-    if (tasmiActive && isListening && matchState.finished && pageWords.length > 0) {
-      stopLiveListening();
+    if (
+      tasmiActive &&
+      isListening &&
+      matchState.finished &&
+      pageWords.length > 0 &&
+      !autoLocateMode
+    ) {
+      if (pageNumber < 604 && !autoFlippingRef.current) {
+        autoFlippingRef.current = true;
+        setAutoLocateStatus(`أحسنت! جارٍ الانتقال تلقائياً للصفحة ${toArabicDigits(pageNumber + 1)}...`);
+        const t = window.setTimeout(() => {
+          committedTokensRef.current = [];
+          const fresh = createInitialMatchState();
+          finalMatchRef.current = fresh;
+          setMatchState(fresh);
+          setInterimText('');
+          setPageNumber((p) => Math.min(604, p + 1));
+          autoFlippingRef.current = false;
+          window.setTimeout(() => setAutoLocateStatus(''), 2500);
+        }, 700);
+        return () => window.clearTimeout(t);
+      }
+      if (pageNumber >= 604) {
+        stopLiveListening();
+      }
     }
-  }, [tasmiActive, isListening, matchState.finished, pageWords.length, stopLiveListening]);
+    return undefined;
+  }, [tasmiActive, isListening, matchState.finished, pageWords.length, pageNumber, autoLocateMode, stopLiveListening]);
 
   // Cleanup mic on unmount ONLY — keep background audio playing seamlessly across screens!
   useEffect(() => {
@@ -1087,7 +1201,7 @@ export function QuranFirstShell({
           <span className="font-mono-num text-[11px] opacity-80 shrink-0">
             {displayedPages.length === 2
               ? `${toArabicDigits(displayedPages[0])}–${toArabicDigits(displayedPages[1])}`
-              : `ص ${toArabicDigits(pageNumber)} · ${pageNumber % 2 === 1 ? 'يمين' : 'يسار'}`}
+              : `ص ${toArabicDigits(pageNumber)}`}
           </span>
         </button>
 
@@ -1284,88 +1398,104 @@ export function QuranFirstShell({
             ? Math.min(Math.round(viewport.h - 24), Math.round(targetWidth * 1.88))
             : undefined;
 
+          const renderSingleMushafPage = (
+            pNum: number,
+            side: 'right' | 'left' | 'single'
+          ) =>
+            mushafEngine === 'maknon-hd' || mushafEngine === 'maknon-std' ? (
+              <div
+                key={pNum}
+                onClick={() => {
+                  const firstAyah = loadedPages[pNum]?.lines
+                    .flatMap((l) => l.words)
+                    .find((w) => w.char_type_name === 'word');
+                  if (firstAyah) handleWordClick(firstAyah);
+                }}
+                className="relative w-full aspect-[1/1.52] overflow-hidden flex items-center justify-center p-1 cursor-pointer"
+                style={{
+                  backgroundColor: effectivePageBg,
+                  minHeight: balancedMobileMinHeight ? `${balancedMobileMinHeight}px` : undefined,
+                }}
+              >
+                <img
+                  src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
+                  alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
+                  style={
+                    darkMode
+                      ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
+                      : undefined
+                  }
+                  className="w-full h-full object-contain select-none"
+                />
+              </div>
+            ) : (
+              <QcfMadinahPage
+                key={pNum}
+                pageNumber={pNum}
+                allSurahs={allSurahs}
+                pageBg={effectivePageBg}
+                textColor={effectiveTextColor}
+                highlightColor={mushafCustom.highlightColor}
+                bookmarkColor={mushafCustom.bookmarkColor}
+                darkMode={darkMode}
+                activeAyahKey={activeAyahKey}
+                tasmiMode={tasmiActive && !peekAll && pNum === pageNumber}
+                strictBlankMarkersOnly={tasmiActive && strictBlankOnly}
+                wordStates={tasmiActive && pNum === pageNumber ? matchState.wordStates : undefined}
+                onPageLoaded={handlePageLoaded}
+                onChangePage={(p) => handleJumpToPage(p)}
+                mutashabihatMode={!tasmiActive && mushafEngine === 'mutashabihat'}
+                showTajweedColors={
+                  !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightTajweed
+                }
+                highlightGharib={
+                  !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightGharib
+                }
+                highlightAllahName={
+                  !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightAllahName
+                }
+                showLegend={false}
+                revealMode={!tasmiActive ? revealMode : 'all'}
+                revealedUpToIndex={revealedUpToAyah}
+                recallMode={!tasmiActive ? recallMode : 'full'}
+                revealedWordKeys={revealedWordKeys}
+                onToggleRevealWord={handleToggleRevealWord}
+                onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
+                spreadSide={side}
+                onSelectWord={handleWordClick}
+                minHeightPx={balancedMobileMinHeight}
+              />
+            );
+
           return (
             <div
-              className="mx-auto my-auto shrink-0 flex flex-col items-center"
+              className="mx-auto my-auto shrink-0 flex flex-col items-center px-1 sm:px-2"
               style={{
                 width: `${targetWidth}px`,
                 maxWidth: 'none',
               }}
             >
-              <div
-                className={`w-full grid gap-1 sm:gap-2.5 ${
-                  displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
-                }`}
+              <OpenBookFrame
+                pageNumber={pageNumber}
+                isSpread={displayedPages.length === 2}
+                displayedPages={displayedPages}
+                renderPage={renderSingleMushafPage}
+                pageBg={effectivePageBg}
+                darkMode={darkMode}
               >
-                {displayedPages.map((pNum, idx) =>
-                  mushafEngine === 'maknon-hd' || mushafEngine === 'maknon-std' ? (
-                    <div
-                      key={pNum}
-                      onClick={() => {
-                        const firstAyah = loadedPages[pNum]?.lines
-                          .flatMap((l) => l.words)
-                          .find((w) => w.char_type_name === 'word');
-                        if (firstAyah) handleWordClick(firstAyah);
-                      }}
-                      className="relative w-full aspect-[1/1.52] rounded-lg overflow-hidden shadow-xl border border-[#B88E3B]/35 flex items-center justify-center p-1 cursor-pointer"
-                      style={{
-                        backgroundColor: effectivePageBg,
-                        minHeight: balancedMobileMinHeight ? `${balancedMobileMinHeight}px` : undefined,
-                      }}
-                    >
-                      <img
-                        src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
-                        alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
-                        style={
-                          darkMode
-                            ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
-                            : undefined
-                        }
-                        className="w-full h-full object-contain select-none"
-                      />
-                    </div>
-                  ) : (
-                    <QcfMadinahPage
-                      key={pNum}
-                      pageNumber={pNum}
-                      allSurahs={allSurahs}
-                      pageBg={effectivePageBg}
-                      textColor={effectiveTextColor}
-                      highlightColor={mushafCustom.highlightColor}
-                      bookmarkColor={mushafCustom.bookmarkColor}
-                      darkMode={darkMode}
-                      activeAyahKey={activeAyahKey}
-                      tasmiMode={tasmiActive && !peekAll && pNum === pageNumber}
-                      strictBlankMarkersOnly={tasmiActive && strictBlankOnly}
-                      wordStates={tasmiActive && pNum === pageNumber ? matchState.wordStates : undefined}
-                      onPageLoaded={handlePageLoaded}
-                      onChangePage={(p) => handleJumpToPage(p)}
-                      mutashabihatMode={!tasmiActive && mushafEngine === 'mutashabihat'}
-                      showTajweedColors={
-                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightTajweed
-                      }
-                      highlightGharib={
-                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightGharib
-                      }
-                      highlightAllahName={
-                        !tasmiActive && mushafEngine === 'interactive' && mushafCustom.highlightAllahName
-                      }
-                      showLegend={false}
-                      revealMode={!tasmiActive ? revealMode : 'all'}
-                      revealedUpToIndex={revealedUpToAyah}
-                      recallMode={!tasmiActive ? recallMode : 'full'}
-                      revealedWordKeys={revealedWordKeys}
-                      onToggleRevealWord={handleToggleRevealWord}
-                      onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
-                      spreadSide={
-                        displayedPages.length === 2 ? (idx === 0 ? 'right' : 'left') : 'single'
-                      }
-                      onSelectWord={handleWordClick}
-                      minHeightPx={balancedMobileMinHeight}
-                    />
-                  )
-                )}
-              </div>
+                <div
+                  className={`w-full grid gap-0 ${
+                    displayedPages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
+                  }`}
+                >
+                  {displayedPages.map((pNum, idx) =>
+                    renderSingleMushafPage(
+                      pNum,
+                      displayedPages.length === 2 ? (idx === 0 ? 'right' : 'left') : 'single'
+                    )
+                  )}
+                </div>
+              </OpenBookFrame>
             </div>
           );
         })()}
@@ -1605,10 +1735,26 @@ export function QuranFirstShell({
             </div>
           )}
 
-          {(interimText || tasmiError || matchState.finished) && (
-            <div className="mx-auto max-w-full rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-hairline)] shadow-lg px-3.5 py-2 text-xs text-center">
+          {(autoLocateStatus || interimText || tasmiError || matchState.finished || matchState.lastFeedback?.status === 'wrong') && (
+            <div className="mx-auto max-w-full rounded-xl bg-[var(--bg-surface)]/95 backdrop-blur-md border border-[var(--border-hairline)] shadow-lg px-3.5 py-2 text-xs text-center space-y-1.5">
               {tasmiError ? (
                 <span className="text-[#A62E2E] dark:text-[#F88A8A] font-medium">{tasmiError}</span>
+              ) : autoLocateStatus ? (
+                <span className="text-[#1C5A3C] dark:text-[#7FD1A6] font-bold">{autoLocateStatus}</span>
+              ) : matchState.lastFeedback?.status === 'wrong' ? (
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <span className="text-[#A62E2E] dark:text-[#F88A8A] font-bold">
+                    الصواب: <span className="font-quran text-lg mr-0.5">{matchState.lastFeedback.expectedText}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => playCorrectionSheikhAudio(matchState.lastFeedback?.verseKey)}
+                    className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-lg bg-[#1C5A3C] text-white text-[11px] font-bold hover:bg-[#15452E]"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>استمع للشيخ</span>
+                  </button>
+                </div>
               ) : matchState.finished ? (
                 <div className="flex flex-wrap items-center justify-center gap-3">
                   <span className="font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">
@@ -1630,7 +1776,7 @@ export function QuranFirstShell({
             </div>
           )}
 
-          <div className="rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 flex items-center justify-between gap-2">
+          <div className="rounded-2xl bg-[var(--bg-surface)]/96 backdrop-blur-md border border-[var(--border-strong)] shadow-2xl px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1655,10 +1801,10 @@ export function QuranFirstShell({
                 )}
               </button>
 
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-[var(--ink-primary)] truncate">
-                  {isListening ? 'جارٍ الاستماع...' : 'صفحة التسميع الفارغة'}
-                </p>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <MicClarityMeter active={isListening} compact />
+                </div>
                 <p className="text-[11px] font-mono-num text-[var(--ink-muted)] truncate">
                   {matchState.cursor}/{pageWords.length} كلمة · {tasmiProgressPct}% · دقة {tasmiAccuracy}% · {getTasmiLevelMeta(tasmiLevel).label}
                 </p>
@@ -1666,6 +1812,20 @@ export function QuranFirstShell({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleToggleAutoLocate}
+                aria-label="تسميع حر يحدد الموضع تلقائياً"
+                title="تحديد الموضع تلقائياً بدون اختيار سورة أو آية"
+                className={`h-9 px-2 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition-colors ${
+                  autoLocateMode
+                    ? 'bg-[#B88E3B] text-white'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-accent-soft)]'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">تسميع حر</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setTasmiSettingsOpen((v) => !v)}

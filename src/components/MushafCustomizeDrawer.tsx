@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   RotateCcw,
   X,
@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   Compass,
   Bell,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   DEFAULT_LIGHT_CUSTOMIZATION,
@@ -22,6 +24,11 @@ import {
   type ThemeMode,
 } from '../types/mushafReader';
 import { SUPPORTED_LOCALES, type AppLocale } from '../i18n';
+import {
+  isPageFlipSoundEnabled,
+  playPageFlipSound,
+  setPageFlipSoundEnabled,
+} from '../lib/pageFlipSound';
 import { SourcesLicensesView } from './SourcesLicensesView';
 import { TafsirDownloadsView } from './TafsirDownloadsView';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -112,6 +119,16 @@ export function MushafCustomizeDrawer({
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [introOpen, setIntroOpen] = useState(false);
+  const [flipSoundOn, setFlipSoundOn] = useState<boolean>(() => isPageFlipSoundEnabled());
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<boolean>).detail;
+      if (typeof detail === 'boolean') setFlipSoundOn(detail);
+    };
+    window.addEventListener('rattil:page-flip-sound-changed', handler);
+    return () => window.removeEventListener('rattil:page-flip-sound-changed', handler);
+  }, []);
 
   if (!open) return null;
 
@@ -409,6 +426,34 @@ export function MushafCustomizeDrawer({
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !flipSoundOn;
+                setFlipSoundOn(next);
+                setPageFlipSoundEnabled(next);
+                if (next) playPageFlipSound('next', true);
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[var(--bg-subtle)] text-xs hover:opacity-90 transition-opacity"
+            >
+              <span className="inline-flex items-center gap-2 font-medium">
+                {flipSoundOn ? (
+                  <Volume2 className="w-4 h-4 text-[var(--accent-emerald)]" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[var(--ink-muted)]" />
+                )}
+                <span>صوت تقليب الورق</span>
+              </span>
+              <span
+                className={`px-2.5 py-0.5 rounded-lg text-[11px] font-semibold ${
+                  flipSoundOn
+                    ? 'bg-[#1C5A3C] text-white'
+                    : 'bg-[var(--bg-surface)] text-[var(--ink-muted)] border border-[var(--border-hairline)]'
+                }`}
+              >
+                {flipSoundOn ? 'مفعّل' : 'مكتوم'}
+              </span>
+            </button>
           </section>
 
           {/* Multi-language Ready Architecture */}

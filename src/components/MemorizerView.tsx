@@ -1390,7 +1390,9 @@ export function MemorizerView({
             })}
           </div>
 
-          {mushafEngine === 'qcf-v2' || mushafEngine === 'interactive' || mushafEngine === 'mutashabihat' ? (
+          {mushafEngine === 'qcf-v2' ||
+          mushafEngine === 'interactive' ||
+          mushafEngine === 'mutashabihat' ? (
             <div className="mx-auto w-full max-w-[680px]">
               <QcfMadinahPage
                 pageNumber={madinahPageNumber}
