@@ -14,6 +14,8 @@ interface OpenBookFrameProps {
   displayedPages?: number[];
   /** Renders any Mushaf page synchronously from cache so real verses appear on the bending turning leaf */
   renderPage?: (pageNum: number, side: 'right' | 'left' | 'single') => ReactNode;
+  /** When true (mobile fullscreen), removes outer hardcover rim, shadows, and paper stacks for zero-margin viewing */
+  frameless?: boolean;
   /** Fallback static children when renderPage is not provided */
   children?: ReactNode;
 }
@@ -68,6 +70,7 @@ export function OpenBookFrame({
   darkMode,
   displayedPages,
   renderPage,
+  frameless = false,
   children,
 }: OpenBookFrameProps) {
   const currentPagesKey = displayedPages ? displayedPages.join(',') : String(pageNumber);
@@ -142,14 +145,14 @@ export function OpenBookFrame({
 
   // Arabic RTL progression: p.1 = right thin / left thick; p.604 = right thick / left thin
   const progress = clamp((pageNumber - 1) / 603, 0, 1);
-  const maxStackPx = isSpread ? 18 : 11;
-  const minStackPx = 3;
+  const maxStackPx = isSpread ? 18 : 6;
+  const minStackPx = isSpread ? 3 : 2;
   const rightStackPx = Math.round(minStackPx + progress * (maxStackPx - minStackPx));
   const leftStackPx = Math.round(minStackPx + (1 - progress) * (maxStackPx - minStackPx));
 
   const isOddSingle = !isSpread && pageNumber % 2 === 1;
-  const showRightStack = isSpread || isOddSingle;
-  const showLeftStack = isSpread || !isOddSingle;
+  const showRightStack = !frameless && (isSpread || isOddSingle);
+  const showLeftStack = !frameless && (isSpread || !isOddSingle);
 
   const leafLight = darkMode ? mixHex(pageBg, '#3b4e47', 0.35) : mixHex(pageBg, '#ffffff', 0.25);
   const leafMid = darkMode ? mixHex(pageBg, '#070b0a', 0.35) : mixHex(pageBg, '#9e8c6a', 0.3);
@@ -208,22 +211,41 @@ export function OpenBookFrame({
       : flip.toPages[1] // Lands onto left stack (e.g. page 2)
     : undefined;
 
+  const singleLeafPage = isSingleFlip && flip
+    ? flip.dir === 'next'
+      ? flip.fromPages[0]
+      : flip.toPages[0]
+    : pageNumber;
+  const singleLeafIsRight = singleLeafPage % 2 === 1;
+
   return (
     <div
-      className="open-book-enter relative w-full select-none"
-      style={{
-        filter: darkMode
-          ? 'drop-shadow(0 18px 34px rgba(0,0,0,0.72)) drop-shadow(0 4px 10px rgba(0,0,0,0.5))'
-          : 'drop-shadow(0 16px 30px rgba(42,32,18,0.24)) drop-shadow(0 4px 10px rgba(42,32,18,0.14))',
-      }}
+      className={`${frameless ? '' : 'open-book-enter'} relative w-full select-none`}
+      style={
+        frameless
+          ? undefined
+          : {
+              filter: darkMode
+                ? 'drop-shadow(0 18px 34px rgba(0,0,0,0.72)) drop-shadow(0 4px 10px rgba(0,0,0,0.5))'
+                : 'drop-shadow(0 16px 30px rgba(42,32,18,0.24)) drop-shadow(0 4px 10px rgba(42,32,18,0.14))',
+            }
+      }
     >
-      {/* Stationary Clothbound Hardcover Rim */}
+      {/* Stationary Clothbound Hardcover Rim (stripped completely in mobile frameless fullscreen) */}
       <div
-        className="relative rounded-[10px] sm:rounded-[12px] p-[5px] sm:p-[7px]"
-        style={{
-          background: coverRimBg,
-          boxShadow: `inset 0 1px 0 rgba(255,255,255,${darkMode ? '0.08' : '0.45'}), inset 0 -1.5px 2px rgba(0,0,0,${darkMode ? '0.55' : '0.2'}), 0 0 0 1px ${coverBorder}`,
-        }}
+        className={`relative ${
+          frameless
+            ? 'rounded-none p-0'
+            : `rounded-[8px] sm:rounded-[12px] ${isSpread ? 'p-[5px] sm:p-[7px]' : 'p-[2px] sm:p-[6px]'}`
+        }`}
+        style={
+          frameless
+            ? { backgroundColor: pageBg }
+            : {
+                background: coverRimBg,
+                boxShadow: `inset 0 1px 0 rgba(255,255,255,${darkMode ? '0.08' : '0.45'}), inset 0 -1.5px 2px rgba(0,0,0,${darkMode ? '0.55' : '0.2'}), 0 0 0 1px ${coverBorder}`,
+              }
+        }
       >
         {/* Top & bottom woven spine headbands tucked beneath the center crease */}
         {isSpread && (
@@ -264,17 +286,19 @@ export function OpenBookFrame({
 
           {/* Open Paper Spread / Single Curved Page Viewport */}
           <div
-            className="relative flex-1 min-w-0 rounded-[3px]"
+            className={`relative flex-1 min-w-0 ${frameless ? 'rounded-none' : 'rounded-[3px]'}`}
             style={{
               backgroundColor: pageBg,
               perspective: '2400px',
-              boxShadow: darkMode
-                ? 'inset 0 2px 6px rgba(0,0,0,0.45), inset 0 -2px 6px rgba(0,0,0,0.45)'
-                : 'inset 0 2px 7px rgba(80,62,36,0.08), inset 0 -2px 7px rgba(80,62,36,0.09)',
+              boxShadow: frameless
+                ? undefined
+                : darkMode
+                  ? 'inset 0 2px 6px rgba(0,0,0,0.45), inset 0 -2px 6px rgba(0,0,0,0.45)'
+                  : 'inset 0 2px 7px rgba(80,62,36,0.08), inset 0 -2px 7px rgba(80,62,36,0.09)',
             }}
           >
             {/* Resting Underlying Page Content */}
-            <div className="relative w-full overflow-hidden rounded-[3px]">
+            <div className={`relative w-full overflow-hidden ${frameless ? 'rounded-none' : 'rounded-[3px]'}`}>
               {isSpreadFlip && renderPage && spreadBaseRight !== undefined && spreadBaseLeft !== undefined ? (
                 <div className="w-full grid grid-cols-2 gap-0 pointer-events-none">
                   <div className="relative min-w-0">
@@ -311,9 +335,13 @@ export function OpenBookFrame({
                     <div
                       key={`uncover-s-${flip.seq}`}
                       aria-hidden="true"
-                      className="open-book-uncover-diag-next pointer-events-none absolute inset-0"
+                      className={`${
+                        singleLeafIsRight ? 'open-book-uncover-diag-prev' : 'open-book-uncover-diag-next'
+                      } pointer-events-none absolute inset-0`}
                       style={{
-                        background: 'linear-gradient(128deg, rgba(28,20,10,0.42) 0%, rgba(28,20,10,0.16) 52%, rgba(28,20,10,0.36) 100%)',
+                        background: singleLeafIsRight
+                          ? 'linear-gradient(232deg, rgba(28,20,10,0.42) 0%, rgba(28,20,10,0.16) 52%, rgba(28,20,10,0.36) 100%)'
+                          : 'linear-gradient(128deg, rgba(28,20,10,0.42) 0%, rgba(28,20,10,0.16) 52%, rgba(28,20,10,0.36) 100%)',
                       }}
                     />
                   )}
@@ -489,45 +517,55 @@ export function OpenBookFrame({
                 )}
               </>
             ) : (
-              /* Single-Page Mode: natural spine crease + REAL page curling from bottom-left corner upward */
+              /* Single-Page Mode: respects exact right (odd) vs left (even) physical spine side */
               <>
-                <div
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-y-0 z-10 w-[18%] ${
-                    isOddSingle ? 'left-0' : 'right-0'
-                  }`}
-                  style={{
-                    background: isOddSingle
-                      ? darkMode
-                        ? 'linear-gradient(90deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.14) 28%, rgba(0,0,0,0) 100%)'
-                        : 'linear-gradient(90deg, rgba(48,36,20,0.24) 0%, rgba(48,36,20,0.08) 28%, rgba(255,255,255,0) 100%)'
-                      : darkMode
-                        ? 'linear-gradient(270deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.14) 28%, rgba(0,0,0,0) 100%)'
-                        : 'linear-gradient(270deg, rgba(48,36,20,0.24) 0%, rgba(48,36,20,0.08) 28%, rgba(255,255,255,0) 100%)',
-                  }}
-                />
+                {!frameless && (
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-y-0 z-10 w-[18%] ${
+                      isOddSingle ? 'left-0' : 'right-0'
+                    }`}
+                    style={{
+                      background: isOddSingle
+                        ? darkMode
+                          ? 'linear-gradient(90deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.14) 28%, rgba(0,0,0,0) 100%)'
+                          : 'linear-gradient(90deg, rgba(48,36,20,0.24) 0%, rgba(48,36,20,0.08) 28%, rgba(255,255,255,0) 100%)'
+                        : darkMode
+                          ? 'linear-gradient(270deg, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.14) 28%, rgba(0,0,0,0) 100%)'
+                          : 'linear-gradient(270deg, rgba(48,36,20,0.24) 0%, rgba(48,36,20,0.08) 28%, rgba(255,255,255,0) 100%)',
+                    }}
+                  />
+                )}
                 {isSingleFlip && flip && renderPage && (
                   <div
                     key={`single-leaf-${flip.seq}`}
                     aria-hidden="true"
-                    className={`pointer-events-none absolute inset-0 z-30 overflow-hidden rounded-[3px] ${
-                      flip.dir === 'next'
-                        ? 'open-book-single-peel-next'
-                        : 'open-book-single-close-prev'
+                    className={`pointer-events-none absolute inset-0 z-30 overflow-hidden ${
+                      frameless ? 'rounded-none' : 'rounded-[3px]'
+                    } ${
+                      singleLeafIsRight
+                        ? flip.dir === 'next'
+                          ? 'open-book-single-right-peel-next'
+                          : 'open-book-single-right-close-prev'
+                        : flip.dir === 'next'
+                          ? 'open-book-single-peel-next'
+                          : 'open-book-single-close-prev'
                     }`}
                     style={{
                       backgroundColor: pageBg,
-                      borderLeft: `1.5px solid ${turningEdgeBorder}`,
-                      boxShadow: darkMode
-                        ? '-14px 10px 34px rgba(0,0,0,0.62)'
-                        : '-14px 12px 30px rgba(42,30,14,0.26)',
+                      borderLeft: singleLeafIsRight ? undefined : `1.5px solid ${turningEdgeBorder}`,
+                      borderRight: singleLeafIsRight ? `1.5px solid ${turningEdgeBorder}` : undefined,
+                      boxShadow: singleLeafIsRight
+                        ? darkMode
+                          ? '14px 10px 34px rgba(0,0,0,0.62)'
+                          : '14px 12px 30px rgba(42,30,14,0.26)'
+                        : darkMode
+                          ? '-14px 10px 34px rgba(0,0,0,0.62)'
+                          : '-14px 12px 30px rgba(42,30,14,0.26)',
                     }}
                   >
-                    {renderPage(
-                      flip.dir === 'next' ? flip.fromPages[0] : flip.toPages[0],
-                      'single'
-                    )}
-                    {/* Diagonal cylindrical fold shading + bottom-left corner curl shadow */}
+                    {renderPage(singleLeafPage, 'single')}
+                    {/* Diagonal cylindrical fold shading matched to right (odd) vs left (even) page */}
                     <div
                       className={
                         flip.dir === 'next'
@@ -535,27 +573,37 @@ export function OpenBookFrame({
                           : 'open-book-leaf-shade-back absolute inset-0'
                       }
                       style={{
-                        background:
-                          'linear-gradient(128deg, rgba(28,20,10,0.28) 0%, rgba(255,255,255,0.32) 28%, rgba(28,20,10,0.08) 64%, rgba(28,20,10,0.36) 100%)',
+                        background: singleLeafIsRight
+                          ? 'linear-gradient(232deg, rgba(28,20,10,0.28) 0%, rgba(255,255,255,0.32) 28%, rgba(28,20,10,0.08) 64%, rgba(28,20,10,0.36) 100%)'
+                          : 'linear-gradient(128deg, rgba(28,20,10,0.28) 0%, rgba(255,255,255,0.32) 28%, rgba(28,20,10,0.08) 64%, rgba(28,20,10,0.36) 100%)',
                       }}
                     />
                     <div
                       className={`${
-                        flip.dir === 'next'
-                          ? 'open-book-curl-ridge-next'
-                          : 'open-book-curl-ridge-prev'
+                        singleLeafIsRight
+                          ? flip.dir === 'next'
+                            ? 'open-book-curl-ridge-prev'
+                            : 'open-book-curl-ridge-next'
+                          : flip.dir === 'next'
+                            ? 'open-book-curl-ridge-next'
+                            : 'open-book-curl-ridge-prev'
                       } absolute -inset-[25%]`}
                       style={{
-                        background: darkMode
-                          ? 'linear-gradient(128deg, transparent 36%, rgba(255,248,225,0.14) 50%, transparent 70%)'
-                          : 'linear-gradient(128deg, transparent 36%, rgba(255,255,255,0.52) 48%, rgba(80,60,30,0.14) 60%, transparent 72%)',
+                        background: singleLeafIsRight
+                          ? darkMode
+                            ? 'linear-gradient(232deg, transparent 36%, rgba(255,248,225,0.14) 50%, transparent 70%)'
+                            : 'linear-gradient(232deg, transparent 36%, rgba(255,255,255,0.52) 48%, rgba(80,60,30,0.14) 60%, transparent 72%)'
+                          : darkMode
+                            ? 'linear-gradient(128deg, transparent 36%, rgba(255,248,225,0.14) 50%, transparent 70%)'
+                            : 'linear-gradient(128deg, transparent 36%, rgba(255,255,255,0.52) 48%, rgba(80,60,30,0.14) 60%, transparent 72%)',
                       }}
                     />
                     <div
                       className="absolute inset-0"
                       style={{
-                        background:
-                          'radial-gradient(ellipse at 0% 100%, rgba(30,20,10,0.28) 0%, rgba(30,20,10,0.08) 28%, transparent 56%)',
+                        background: singleLeafIsRight
+                          ? 'radial-gradient(ellipse at 100% 100%, rgba(30,20,10,0.28) 0%, rgba(30,20,10,0.08) 28%, transparent 56%)'
+                          : 'radial-gradient(ellipse at 0% 100%, rgba(30,20,10,0.28) 0%, rgba(30,20,10,0.08) 28%, transparent 56%)',
                       }}
                     />
                   </div>

@@ -44,9 +44,11 @@ import type { AppRoute } from './TopNav';
 import type { IndexDrawerTab } from './MushafIndexDrawer';
 import { TasmiLevelSelector } from './TasmiLevelSelector';
 import {
+  DESKTOP_INTERVAL_OPTIONS,
   loadReminderPrefs,
   REMINDER_AWAY_OPTIONS,
   saveReminderPrefs,
+  sendDeviceNotification,
   type ReminderPrefs,
 } from './GentleReminderToast';
 
@@ -936,34 +938,48 @@ export function QuranMainMenu({
             {panel === 'notifications' && (
               <div className="p-1.5 space-y-2.5 text-xs">
                 <p className="text-[11px] leading-relaxed text-[var(--ink-muted)] bg-[var(--bg-subtle)]/75 rounded-xl p-2.5">
-                  لا تظهر الإشعارات أثناء القراءة؛ بل فقط عند فتح الشاشة أو بعد عدم دخولك للتطبيق للمدة المختارة (بعد السماح بها).
+                  اختر متى تظهر الإشعارات: عند كل فتح لشاشة الجوال، أو والجوال مقفل/في الخلفية (بعد السماح والتثبيت)، وأثناء فتح الكمبيوتر.
                 </p>
 
-                <button
-                  type="button"
-                  onClick={() => updateMenuRemPrefs({ enabled: !remPrefs.enabled })}
-                  className={rowBtnClass}
-                >
-                  <span className="flex items-center gap-2">
+                {/* Explicit فعال / متوقف segmented toggle */}
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                  <span className="flex items-center gap-2 font-bold">
                     {remPrefs.enabled ? (
                       <Bell className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
                     ) : (
                       <BellOff className="w-4 h-4 text-[var(--ink-muted)]" />
                     )}
-                    <span>تفعيل التذكير بالقراءة والذكر</span>
+                    <span>الإشعارات</span>
                   </span>
-                  <span
-                    className={`text-[11px] font-bold ${
-                      remPrefs.enabled ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    {remPrefs.enabled ? 'مفعّل' : 'ملغى'}
-                  </span>
-                </button>
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                    <button
+                      type="button"
+                      onClick={() => updateMenuRemPrefs({ enabled: true })}
+                      className={`min-h-[28px] px-3 rounded-md text-[11px] font-bold transition-colors ${
+                        remPrefs.enabled
+                          ? 'bg-[#1C5A3C] text-white'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      فعال
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateMenuRemPrefs({ enabled: false })}
+                      className={`min-h-[28px] px-3 rounded-md text-[11px] font-bold transition-colors ${
+                        !remPrefs.enabled
+                          ? 'bg-[#A62E2E] text-white'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      متوقف
+                    </button>
+                  </div>
+                </div>
 
                 <div className="space-y-1.5 px-1">
                   <p className="text-[11px] font-bold text-[var(--ink-muted)]">
-                    المدة المتباعدة قبل التذكير عند عدم الفتح
+                    موعد الظهور عند الفتح / الانقطاع
                   </p>
                   <div className="grid grid-cols-3 gap-1.5">
                     {REMINDER_AWAY_OPTIONS.map((opt) => (
@@ -971,7 +987,7 @@ export function QuranMainMenu({
                         key={opt.minutes}
                         type="button"
                         onClick={() => updateMenuRemPrefs({ idleReturnMinutes: opt.minutes })}
-                        className={`min-h-[34px] px-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                        className={`min-h-[34px] px-1.5 rounded-lg text-[10.5px] font-bold border transition-colors ${
                           remPrefs.idleReturnMinutes === opt.minutes
                             ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
                             : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
@@ -983,21 +999,84 @@ export function QuranMainMenu({
                   </div>
                 </div>
 
-                {typeof window !== 'undefined' && 'Notification' in window && (
+                <div className="rounded-xl bg-[var(--bg-subtle)]/65 border border-[var(--border-hairline)] p-2 space-y-1.5">
                   <button
                     type="button"
-                    onClick={() => void toggleMenuDeviceNotifications()}
-                    className={rowBtnClass}
+                    onClick={() => updateMenuRemPrefs({ desktopOpenAlerts: !remPrefs.desktopOpenAlerts })}
+                    className="w-full flex items-center justify-between text-[11px] font-bold"
                   >
-                    <span>إشعارات الجهاز عند فتح الشاشة</span>
-                    <span className="text-[11px] font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">
-                      {notifPerm === 'denied'
-                        ? 'مرفوضة'
-                        : remPrefs.nativeNotifications
-                        ? 'مسموح'
-                        : 'سماح'}
+                    <span>إشعارات أثناء فتح الكمبيوتر</span>
+                    <span className={remPrefs.desktopOpenAlerts ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'}>
+                      {remPrefs.desktopOpenAlerts ? 'فعال' : 'متوقف'}
                     </span>
                   </button>
+                  {remPrefs.desktopOpenAlerts && (
+                    <div className="grid grid-cols-3 gap-1">
+                      {DESKTOP_INTERVAL_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.minutes}
+                          type="button"
+                          onClick={() => updateMenuRemPrefs({ desktopIntervalMinutes: opt.minutes })}
+                          className={`min-h-[28px] rounded-lg text-[10px] font-semibold border transition-colors ${
+                            remPrefs.desktopIntervalMinutes === opt.minutes
+                              ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
+                              : 'bg-[var(--bg-surface)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {typeof window !== 'undefined' && 'Notification' in window && (
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => void toggleMenuDeviceNotifications()}
+                      className={rowBtnClass}
+                    >
+                      <span>إشعارات الجهاز (مقفل / عند الفتح)</span>
+                      <span
+                        className={`text-[11px] font-bold ${
+                          notifPerm === 'denied'
+                            ? 'text-[#A62E2E] dark:text-[#F88A8A]'
+                            : remPrefs.nativeNotifications
+                            ? 'text-[#1C5A3C] dark:text-[#7FD1A6]'
+                            : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {notifPerm === 'denied'
+                          ? 'مرفوضة'
+                          : remPrefs.nativeNotifications
+                          ? 'فعال'
+                          : 'متوقف'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (Notification.permission !== 'granted') {
+                          const res = await Notification.requestPermission().catch(
+                            () => 'denied' as NotificationPermission
+                          );
+                          setNotifPerm(res);
+                          if (res !== 'granted') return;
+                          updateMenuRemPrefs({ nativeNotifications: true, enabled: true });
+                        }
+                        await sendDeviceNotification(
+                          'تذكير تجريبي من رَتّل',
+                          'الإشعارات فعّالة على جهازك — اذكر الله يذكرك.',
+                          'rattil-menu-test-notification'
+                        );
+                      }}
+                      className="w-full min-h-[32px] px-2.5 rounded-lg border border-[#1C5A3C]/35 bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-[10.5px] font-bold flex items-center justify-center gap-1.5 hover:opacity-90"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>إرسال إشعار تجريبي الآن</span>
+                    </button>
+                  </div>
                 )}
 
                 <div className="grid grid-cols-2 gap-1.5 px-1 pt-0.5">

@@ -70,8 +70,15 @@ export function createInitialMatchState(): LiveMatchState {
  * Marks all page words strictly before `targetVerseKey` as neutrally `'revealed'`
  * (visible in regular ink, ungraded) and places the Tasmi cursor at the first word of that verse.
  */
-export function seedMatchStateAtVerse(words: QcfWord[], targetVerseKey: string): LiveMatchState {
-  const startIdx = words.findIndex((w) => w.verse_key === targetVerseKey);
+export function seedMatchStateAtVerse(
+  words: QcfWord[],
+  targetVerseKey: string,
+  startWordOffset = 0
+): LiveMatchState {
+  const verseIdx = words.findIndex((w) => w.verse_key === targetVerseKey);
+  if (verseIdx < 0) return createInitialMatchState();
+  const safeOffset = Math.max(0, startWordOffset);
+  const startIdx = Math.min(words.length - 1, verseIdx + safeOffset);
   if (startIdx <= 0) return createInitialMatchState();
   const wordStates: Record<string, LiveWordStatus> = {};
   for (let i = 0; i < startIdx; i++) {

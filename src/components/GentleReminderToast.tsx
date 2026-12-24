@@ -7,6 +7,8 @@ import {
   Heart,
   Settings2,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -14,6 +16,10 @@ import {
   QURAN_VIRTUE_REMINDERS,
   type GentleReminderItem,
 } from '../data/dhikrReminders';
+import {
+  installAudioAutoUnlock,
+  playGentleNotificationSound,
+} from '../lib/pageFlipSound';
 
 const STORAGE_KEY = 'rattil_gentle_reminders_v2';
 const OPEN_SETTINGS_EVENT = 'rattil:open-reminder-settings';
@@ -27,6 +33,7 @@ export interface ReminderAwayOption {
 }
 
 export const REMINDER_AWAY_OPTIONS: ReminderAwayOption[] = [
+  { minutes: 0, label: 'عند كل فتح للشاشة', shortLabel: 'كل فتح' },
   { minutes: 60, label: 'بعد ساعة', shortLabel: 'ساعة' },
   { minutes: 360, label: 'بعد ٦ ساعات', shortLabel: '٦ ساعات' },
   { minutes: 1440, label: 'بعد يوم', shortLabel: 'يوم' },
@@ -34,13 +41,24 @@ export const REMINDER_AWAY_OPTIONS: ReminderAwayOption[] = [
   { minutes: 10080, label: 'بعد أسبوع', shortLabel: 'أسبوع' },
 ];
 
+export const DESKTOP_INTERVAL_OPTIONS = [
+  { minutes: 30, label: 'كل ٣٠ دقيقة' },
+  { minutes: 60, label: 'كل ساعة' },
+  { minutes: 120, label: 'كل ساعتين' },
+];
+
 export interface ReminderPrefs {
   enabled: boolean;
-  /** Minimum minutes away/background before sending a gentle unlock/return reminder */
+  /** Minimum minutes away/background before sending a gentle unlock/return reminder (0 = every unlock/wake) */
   idleReturnMinutes: number;
   includeQuran: boolean;
   includeDhikr: boolean;
   nativeNotifications: boolean;
+  /** Play a soft thin-paper flip sound when a notification appears */
+  soundEnabled: boolean;
+  /** Periodic gentle notification while computer/desktop tab stays open */
+  desktopOpenAlerts: boolean;
+  desktopIntervalMinutes: number;
   dhikrDoneCount: number;
   /** Epoch ms of last active app usage */
   lastActiveAt: number;
@@ -48,10 +66,13 @@ export interface ReminderPrefs {
 
 const DEFAULT_PREFS: ReminderPrefs = {
   enabled: true,
-  idleReturnMinutes: 1440,
+  idleReturnMinutes: 0,
   includeQuran: true,
   includeDhikr: true,
   nativeNotifications: false,
+  soundEnabled: true,
+  desktopOpenAlerts: true,
+  desktopIntervalMinutes: 60,
   dhikrDoneCount: 0,
   lastActiveAt: Date.now(),
 };
@@ -64,13 +85,20 @@ export function loadReminderPrefs(): ReminderPrefs {
     return {
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
       idleReturnMinutes:
-        typeof parsed.idleReturnMinutes === 'number' && parsed.idleReturnMinutes >= 60
+        typeof parsed.idleReturnMinutes === 'number' && parsed.idleReturnMinutes >= 0
           ? parsed.idleReturnMinutes
-          : 1440,
+          : 0,
       includeQuran: typeof parsed.includeQuran === 'boolean' ? parsed.includeQuran : true,
       includeDhikr: typeof parsed.includeDhikr === 'boolean' ? parsed.includeDhikr : true,
       nativeNotifications:
         typeof parsed.nativeNotifications === 'boolean' ? parsed.nativeNotifications : false,
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+      desktopOpenAlerts:
+        typeof parsed.desktopOpenAlerts === 'boolean' ? parsed.desktopOpenAlerts : true,
+      desktopIntervalMinutes:
+        typeof parsed.desktopIntervalMinutes === 'number' && parsed.desktopIntervalMinutes >= 15
+          ? parsed.desktopIntervalMinutes
+          : 60,
       dhikrDoneCount:
         typeof parsed.dhikrDoneCount === 'number' && parsed.dhikrDoneCount >= 0
           ? parsed.dhikrDoneCount
@@ -112,9 +140,13 @@ function formatDaysAwayLabel(awayMs: number): string {
   return `مضى ${days} يوماً منذ آخر قراءة`;
 }
 
-async function sendDeviceNotification(title: string, body: string, tag: string): Promise<void> {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
+export async function sendDeviceNotification(
+  title: string,
+  body: string,
+  tag: string
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return false;
+  if (Notification.permission !== 'granted') return false;
 
   try {
     if ('serviceWorker' in navigator) {
@@ -126,7 +158,7 @@ async function sendDeviceNotification(title: string, body: string, tag: string):
           body,
           tag,
         });
-        return;
+        return true;
       }
       if (reg?.showNotification) {
         await reg.showNotification(title, {
@@ -137,7 +169,7 @@ async function sendDeviceNotification(title: string, body: string, tag: string):
           dir: 'rtl',
           lang: 'ar',
         });
-        return;
+        return true;
       }
     }
     new Notification(title, {
@@ -146,8 +178,40 @@ async function sendDeviceNotification(title: string, body: string, tag: string):
       dir: 'rtl',
       lang: 'ar',
     });
+    return true;
   } catch {
-    // ignore restricted browser notification errors
+    return false;
+  }
+}
+
+async function scheduleSwBgNotification(
+  delayMs: number,
+  title: string,
+  body: string,
+  tag: string
+): Promise<void> {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await navigator.serviceWorker.ready;
+    reg?.active?.postMessage({
+      type: 'SCHEDULE_BG_NOTIFICATION',
+      delayMs,
+      title,
+      body,
+      tag,
+    });
+  } catch {
+    // ignore restricted SW states
+  }
+}
+
+async function cancelSwBgNotification(): Promise<void> {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    const reg = await navigator.serviceWorker.ready;
+    reg?.active?.postMessage({ type: 'CANCEL_BG_NOTIFICATION' });
+  } catch {
+    // ignore
   }
 }
 
@@ -192,9 +256,11 @@ export function GentleReminderToast({
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const checkedLaunchRef = useRef(false);
+  const lastUnlockNotifyAtRef = useRef(0);
   const bgIdleTimerRef = useRef<number | null>(null);
   const bgDailyTimerRef = useRef<number | null>(null);
   const dismissTimerRef = useRef<number | null>(null);
+  const [testFeedback, setTestFeedback] = useState('');
 
   const updatePrefs = useCallback((patch: Partial<ReminderPrefs>) => {
     setPrefs((prev) => {
@@ -233,27 +299,44 @@ export function GentleReminderToast({
   }, []);
 
   const checkAwayAndShowReturnReminder = useCallback(
-    (awayMs: number) => {
+    (awayMs: number, options?: { fromUnlock?: boolean }) => {
       const p = prefsRef.current;
       if (!p.enabled || pausedRef.current) return;
+
+      const now = Date.now();
+      const isEveryUnlock = p.idleReturnMinutes === 0;
+      if (isEveryUnlock && options?.fromUnlock && now - lastUnlockNotifyAtRef.current < 25_000) {
+        return;
+      }
 
       // Priority 1: Inactive for 1 day or more (24h+) -> Quran reading & its virtues (فضل القراءة)
       if (awayMs >= DAY_MS && p.includeQuran) {
         const virtue = pickVirtueReminder();
         const awayLabel = formatDaysAwayLabel(awayMs);
+        lastUnlockNotifyAtRef.current = now;
         setDaysAwayBanner(awayLabel);
         setAcknowledged(false);
         setActiveReminder(virtue);
+        if (p.soundEnabled) playGentleNotificationSound();
+        if (p.nativeNotifications && Notification.permission === 'granted' && options?.fromUnlock) {
+          void sendDeviceNotification(virtue.title, virtue.text, 'rattil-unlock-virtue');
+        }
         return;
       }
 
-      // Priority 2: Returned after unlocking phone / waking computer past the idle threshold
-      if (awayMs >= p.idleReturnMinutes * 60_000) {
+      // Priority 2: Every phone unlock/wake (0) OR after selected away duration
+      const meetsThreshold = isEveryUnlock ? awayMs >= 2_500 : awayMs >= p.idleReturnMinutes * 60_000;
+      if (meetsThreshold) {
         const ret = pickReturnReminder();
         if (ret) {
+          lastUnlockNotifyAtRef.current = now;
           setDaysAwayBanner('');
           setAcknowledged(false);
           setActiveReminder(ret);
+          if (p.soundEnabled) playGentleNotificationSound();
+          if (p.nativeNotifications && Notification.permission === 'granted' && options?.fromUnlock) {
+            void sendDeviceNotification(ret.title, ret.text, 'rattil-unlock-reminder');
+          }
         }
       }
     },
@@ -273,11 +356,23 @@ export function GentleReminderToast({
         setPermissionState(Notification.permission);
       }
     };
+    installAudioAutoUnlock();
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'RATTIL_NOTIFICATION_SOUND' && prefsRef.current.soundEnabled) {
+        playGentleNotificationSound();
+      }
+    };
     window.addEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
     window.addEventListener(REMINDER_PREFS_CHANGED_EVENT, onPrefsChanged);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
     return () => {
       window.removeEventListener(OPEN_SETTINGS_EVENT, onOpenSettings);
       window.removeEventListener(REMINDER_PREFS_CHANGED_EVENT, onPrefsChanged);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
     };
   }, []);
 
@@ -289,10 +384,10 @@ export function GentleReminderToast({
 
     const stored = loadPrefs();
     const awayMs = Date.now() - stored.lastActiveAt;
-    if (awayMs >= DAY_MS || awayMs >= stored.idleReturnMinutes * 60_000) {
+    if (stored.enabled && (awayMs >= DAY_MS || stored.idleReturnMinutes === 0 || awayMs >= stored.idleReturnMinutes * 60_000)) {
       // Wait 1.2s softly so the app shell paints cleanly before showing the return card
       const t = window.setTimeout(() => {
-        checkAwayAndShowReturnReminder(awayMs);
+        checkAwayAndShowReturnReminder(Math.max(awayMs, 3_000), { fromUnlock: false });
       }, 1200);
       updatePrefs({ lastActiveAt: Date.now() });
       return () => window.clearTimeout(t);
@@ -302,7 +397,7 @@ export function GentleReminderToast({
     return undefined;
   }, [paused, checkAwayAndShowReturnReminder, updatePrefs]);
 
-  // Listen for backgrounding (phone locked / tab closed / computer sleep) vs returning (unlock/open)
+  // Listen for phone lock/background vs every screen unlock/return & computer wake
   useEffect(() => {
     const stampLastActive = () => {
       updatePrefs({ lastActiveAt: Date.now() });
@@ -313,15 +408,16 @@ export function GentleReminderToast({
       const p = prefsRef.current;
       if (!p.enabled || !p.nativeNotifications) return;
 
-      // One-time gentle dhikr/reading notification after away threshold while in background
+      const bgDelayMs = Math.max(2, p.idleReturnMinutes === 0 ? 2 : p.idleReturnMinutes) * 60_000;
       if (p.includeDhikr || p.includeQuran) {
-        bgIdleTimerRef.current = window.setTimeout(() => {
-          if (!document.hidden) return;
-          const item = pickReturnReminder();
-          if (item) {
+        const item = pickReturnReminder();
+        if (item) {
+          void scheduleSwBgNotification(bgDelayMs, item.title, item.text, 'rattil-away-return');
+          bgIdleTimerRef.current = window.setTimeout(() => {
+            if (!document.hidden) return;
             void sendDeviceNotification(item.title, item.text, 'rattil-away-return');
-          }
-        }, Math.max(5, p.idleReturnMinutes) * 60_000);
+          }, bgDelayMs);
+        }
       }
 
       // Daily Quran virtue notification after 24h away (backup to SW Periodic Sync)
@@ -338,29 +434,45 @@ export function GentleReminderToast({
       }
     };
 
+    const handleWakeOrReturn = () => {
+      clearBackgroundTimers();
+      void cancelSwBgNotification();
+      const stored = loadPrefs();
+      const awayMs = Date.now() - stored.lastActiveAt;
+      updatePrefs({ lastActiveAt: Date.now() });
+      checkAwayAndShowReturnReminder(awayMs, { fromUnlock: true });
+    };
+
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         stampLastActive();
         scheduleBackgroundDeviceNotifications();
       } else if (document.visibilityState === 'visible') {
-        // User opened/unlocked phone or returned to computer: cancel background timers
-        clearBackgroundTimers();
-        const stored = loadPrefs();
-        const awayMs = Date.now() - stored.lastActiveAt;
-        updatePrefs({ lastActiveAt: Date.now() });
-        // Show gentle card ONLY when returning from real inactivity (never during active reading)
-        checkAwayAndShowReturnReminder(awayMs);
+        handleWakeOrReturn();
       }
     };
 
+    const handlePageShow = () => {
+      if (document.visibilityState === 'visible') {
+        handleWakeOrReturn();
+      }
+    };
+
+    const handlePageHide = () => {
+      stampLastActive();
+      scheduleBackgroundDeviceNotifications();
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pagehide', stampLastActive);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('beforeunload', stampLastActive);
 
     return () => {
       clearBackgroundTimers();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pagehide', stampLastActive);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', stampLastActive);
     };
   }, [
@@ -370,6 +482,25 @@ export function GentleReminderToast({
     pickVirtueReminder,
     updatePrefs,
   ]);
+
+  // Periodic gentle alerts while computer / desktop screen remains open (user-configurable)
+  useEffect(() => {
+    if (!prefs.enabled || !prefs.desktopOpenAlerts || paused) return;
+    const intervalMs = Math.max(15, prefs.desktopIntervalMinutes) * 60_000;
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const item = pickReturnReminder();
+      if (!item) return;
+      setDaysAwayBanner('');
+      setAcknowledged(false);
+      setActiveReminder(item);
+      if (prefsRef.current.soundEnabled) playGentleNotificationSound();
+      if (prefsRef.current.nativeNotifications && Notification.permission === 'granted') {
+        void sendDeviceNotification(item.title, item.text, 'rattil-desktop-open');
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [prefs.enabled, prefs.desktopOpenAlerts, prefs.desktopIntervalMinutes, paused, pickReturnReminder]);
 
   // Register SW periodic sync if device notifications are already enabled and permitted
   useEffect(() => {
@@ -446,7 +577,7 @@ export function GentleReminderToast({
       onTouchEnd={(e) => e.stopPropagation()}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-[72] w-[min(94vw,470px)] space-y-2 pointer-events-auto animate-fade-in"
+      className="fixed top-[max(3.25rem,calc(env(safe-area-inset-top,0px)+2.75rem))] sm:top-16 left-1/2 -translate-x-1/2 z-[72] w-[min(94vw,470px)] space-y-2 pointer-events-auto animate-fade-in"
     >
       {/* Gentle Return / Virtue Notification Card */}
       {activeReminder && (
@@ -590,37 +721,87 @@ export function GentleReminderToast({
           </div>
 
           <p className="text-[11px] leading-relaxed text-[var(--ink-muted)] bg-[var(--bg-subtle)]/70 rounded-xl p-2.5">
-            لا تظهر الإشعارات أثناء استخدامك للتطبيق، بل عند فتح الجوال أو الكمبيوتر بعد انقطاع، وبعد عدم الاستخدام ليوم أو أكثر يُذكّرك التطبيق بالقراءة وفضل قراءة القرآن.
+            تعمل الإشعارات حسب اختيارك: عند فتح شاشة الجوال، أو والجوال مقفل/في الخلفية (بعد السماح والتثبيت على الشاشة الرئيسية)، وأثناء فتح الكمبيوتر.
           </p>
 
           <div className="space-y-2.5 text-xs">
-            <button
-              type="button"
-              onClick={() => updatePrefs({ enabled: !prefs.enabled })}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] font-semibold"
-            >
-              <span className="inline-flex items-center gap-2">
+            {/* Explicit فعال / متوقف segmented toggle */}
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+              <span className="inline-flex items-center gap-2 font-bold">
                 {prefs.enabled ? (
                   <Bell className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
                 ) : (
                   <BellOff className="w-4 h-4 text-[var(--ink-muted)]" />
                 )}
-                <span>تفعيل التذكير بعد الانقطاع / الفتح</span>
+                <span>حالة الإشعارات</span>
               </span>
-              <span className={prefs.enabled ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'}>
-                {prefs.enabled ? 'مفعّل' : 'متوقف'}
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  onClick={() => updatePrefs({ enabled: true })}
+                  className={`min-h-[28px] px-3 rounded-md text-[11px] font-bold transition-colors ${
+                    prefs.enabled
+                      ? 'bg-[#1C5A3C] text-white'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  فعال
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updatePrefs({ enabled: false });
+                    clearBackgroundTimers();
+                    void cancelSwBgNotification();
+                    setActiveReminder(null);
+                  }}
+                  className={`min-h-[28px] px-3 rounded-md text-[11px] font-bold transition-colors ${
+                    !prefs.enabled
+                      ? 'bg-[#A62E2E] text-white'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  متوقف
+                </button>
+              </div>
+            </div>
+
+            {/* Soft paper-flip notification sound toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !prefs.soundEnabled;
+                updatePrefs({ soundEnabled: next });
+                if (next) playGentleNotificationSound();
+              }}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-subtle)]/75 border border-[var(--border-hairline)] font-semibold"
+            >
+              <span className="inline-flex items-center gap-2">
+                {prefs.soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[var(--ink-muted)]" />
+                )}
+                <span>صوت خفيف كتقليب الورقة</span>
+              </span>
+              <span
+                className={`text-[11px] font-bold ${
+                  prefs.soundEnabled ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                {prefs.soundEnabled ? 'فعال' : 'صامت'}
               </span>
             </button>
 
             <div className="space-y-1.5">
-              <p className="text-[11px] font-bold text-[var(--ink-muted)]">الفاصل الزمني للتذكير عند عدم الفتح</p>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+              <p className="text-[11px] font-bold text-[var(--ink-muted)]">موعد الظهور عند الفتح / الانقطاع</p>
+              <div className="grid grid-cols-3 gap-1.5">
                 {REMINDER_AWAY_OPTIONS.map((opt) => (
                   <button
                     key={opt.minutes}
                     type="button"
                     onClick={() => updatePrefs({ idleReturnMinutes: opt.minutes })}
-                    className={`min-h-[34px] px-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                    className={`min-h-[34px] px-1 rounded-lg text-[10.5px] font-bold border transition-colors ${
                       prefs.idleReturnMinutes === opt.minutes
                         ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
                         : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
@@ -630,6 +811,37 @@ export function GentleReminderToast({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="rounded-xl bg-[var(--bg-subtle)]/65 border border-[var(--border-hairline)] p-2.5 space-y-2">
+              <button
+                type="button"
+                onClick={() => updatePrefs({ desktopOpenAlerts: !prefs.desktopOpenAlerts })}
+                className="w-full flex items-center justify-between text-[11.5px] font-bold"
+              >
+                <span>إشعارات أثناء فتح الكمبيوتر / التطبيق</span>
+                <span className={prefs.desktopOpenAlerts ? 'text-[#1C5A3C] dark:text-[#7FD1A6]' : 'text-[var(--ink-muted)]'}>
+                  {prefs.desktopOpenAlerts ? 'فعال' : 'متوقف'}
+                </span>
+              </button>
+              {prefs.desktopOpenAlerts && (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {DESKTOP_INTERVAL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.minutes}
+                      type="button"
+                      onClick={() => updatePrefs({ desktopIntervalMinutes: opt.minutes })}
+                      className={`min-h-[30px] rounded-lg text-[10px] font-semibold border transition-colors ${
+                        prefs.desktopIntervalMinutes === opt.minutes
+                          ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
+                          : 'bg-[var(--bg-surface)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">
@@ -658,20 +870,61 @@ export function GentleReminderToast({
             </div>
 
             {notificationSupported && (
-              <button
-                type="button"
-                onClick={() => void handleToggleNativeNotifications()}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] font-medium"
-              >
-                <span>إشعارات الجوال والكمبيوتر (خارج التطبيق)</span>
-                <span className="text-[11px] font-bold text-[#1C5A3C] dark:text-[#7FD1A6]">
-                  {permissionState === 'denied'
-                    ? 'مرفوضة من المتصفح'
-                    : prefs.nativeNotifications
-                    ? 'مفعّلة'
-                    : 'تفعيل'}
-                </span>
-              </button>
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleNativeNotifications()}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-subtle)]/70 border border-[var(--border-hairline)] font-semibold"
+                >
+                  <span>إشعارات الجهاز (والجوال مقفل / بالخلفية)</span>
+                  <span className={`text-[11px] font-bold ${
+                    permissionState === 'denied'
+                      ? 'text-[#A62E2E] dark:text-[#F88A8A]'
+                      : prefs.nativeNotifications
+                      ? 'text-[#1C5A3C] dark:text-[#7FD1A6]'
+                      : 'text-[var(--ink-muted)]'
+                  }`}>
+                    {permissionState === 'denied'
+                      ? 'مرفوضة من المتصفح'
+                      : prefs.nativeNotifications
+                      ? 'فعال'
+                      : 'متوقف'}
+                  </span>
+                </button>
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (Notification.permission !== 'granted') {
+                        const res = await Notification.requestPermission().catch(() => 'denied' as NotificationPermission);
+                        setPermissionState(res);
+                        if (res !== 'granted') {
+                          setTestFeedback('يرجى السماح بالإشعارات من إعدادات المتصفح أولاً.');
+                          return;
+                        }
+                        updatePrefs({ nativeNotifications: true, enabled: true });
+                      }
+                      if (prefsRef.current.soundEnabled) playGentleNotificationSound();
+                      const ok = await sendDeviceNotification(
+                        'تذكير تجريبي من رَتّل',
+                        'الإشعارات فعّالة على جهازك — سبحان الله وبحمده، سبحان الله العظيم.',
+                        'rattil-test-notification'
+                      );
+                      setTestFeedback(ok ? 'تم إرسال إشعار تجريبي لجهازك مع الصوت.' : 'تعذر إرسال الإشعار حالياً.');
+                      window.setTimeout(() => setTestFeedback(''), 3500);
+                    }}
+                    className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg border border-[#1C5A3C]/35 bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-[10.5px] font-bold hover:opacity-90"
+                  >
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>إرسال إشعار تجريبي للجهاز</span>
+                  </button>
+                  {testFeedback && (
+                    <span className="text-[10.5px] text-[var(--ink-secondary)] font-medium">
+                      {testFeedback}
+                    </span>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-hairline)]">
@@ -685,6 +938,7 @@ export function GentleReminderToast({
                     setDaysAwayBanner('مضى يومٌ منذ آخر قراءة');
                     setAcknowledged(false);
                     setActiveReminder(pickVirtueReminder());
+                    if (prefsRef.current.soundEnabled) playGentleNotificationSound();
                   }}
                   className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-[10px] font-bold"
                 >
@@ -698,6 +952,7 @@ export function GentleReminderToast({
                     setAcknowledged(false);
                     const dhikr = GENTLE_REMINDERS.find((r) => r.kind === 'dhikr') || GENTLE_REMINDERS[0];
                     setActiveReminder(dhikr);
+                    if (prefsRef.current.soundEnabled) playGentleNotificationSound();
                   }}
                   className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-lg bg-[var(--bg-brass-soft)] text-[#9C762F] dark:text-[#E8C57B] text-[10px] font-bold"
                 >

@@ -11,6 +11,7 @@ export interface LocatedAyahResult {
   text: string;
   confidence: number;
   matchedWords: number;
+  matchedStartIndex: number;
 }
 
 interface IndexedAyahTokens {
@@ -82,7 +83,7 @@ export async function locateRecitedAyah(spokenText: string): Promise<LocatedAyah
 
   const trimmedRaw = trimOpeningRecitationTokens(rawSpoken);
   const normSpoken = trimmedRaw.map((t) => normalizeArabic(t)).filter(Boolean);
-  const query = normSpoken.slice(0, 7);
+  const query = normSpoken.slice(0, 8);
   if (query.length < 2) return null;
 
   const list = await ensureIndexedAyahs();
@@ -126,6 +127,7 @@ export async function locateRecitedAyah(spokenText: string): Promise<LocatedAyah
           text: item.entry.text,
           confidence: Math.min(1, Number((coverage * (matched / Math.min(3, query.length))).toFixed(2))),
           matchedWords: Math.floor(matched),
+          matchedStartIndex: start,
         };
       }
     }

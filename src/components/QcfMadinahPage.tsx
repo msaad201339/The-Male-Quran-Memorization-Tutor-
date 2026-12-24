@@ -214,6 +214,10 @@ export interface QcfMadinahPageProps {
   mutashabihatMode?: boolean;
   /** Optional minimum height (px) for balanced vertical proportion on tall mobile portrait screens */
   minHeightPx?: number;
+  /** When true (mobile fullscreen), removes excess outer white margins so text scales evenly to screen edges */
+  fullBleed?: boolean;
+  /** When true (mobile portrait fullscreen), fills 100dvh vertically with balanced spacing between all 15 lines */
+  fillViewportHeight?: boolean;
 }
 
 export function QcfMadinahPage({
@@ -247,6 +251,8 @@ export function QcfMadinahPage({
   onToggleRevealWord,
   mutashabihatMode = false,
   minHeightPx,
+  fullBleed = false,
+  fillViewportHeight = false,
 }: QcfMadinahPageProps) {
   const [pageData, setPageData] = useState<QcfPageData | null>(() => qcfPageCache.get(pageNumber) ?? null);
   const [fontReady, setFontReady] = useState<boolean>(() => loadedFontPages.has(pageNumber));
@@ -563,92 +569,102 @@ export function QcfMadinahPage({
     return () => ro.disconnect();
   }, []);
 
-  // Exact King Fahd Complex QCF V2 calligraphy sizing + zero-transition synchronous fit
-  // Tuned to Madinah Mushaf HD proportion without outer double frame.
-  const estimatedFrameW = containerWidth > 0 ? containerWidth * 0.88 : 0;
+  // In normal mode: exact measured scanned Madinah Mushaf box (83.0% width, 8.5% symmetric margins).
+  // In mobile fullscreen (fullBleed): trims outer margins to 1.6% per side (96.8% text width) so text scales evenly to screen edges!
+  const marginRatio = fullBleed ? 0.032 : 0.17;
+  const estimatedFrameW = containerWidth > 0 ? containerWidth * (1 - marginRatio) : 0;
   const targetUniformPx = useMemo(() => {
     if (!pageData || estimatedFrameW <= 0) return null;
     if (pageData.is_opening_page) {
-      return Math.max(18, Math.min(200, estimatedFrameW / 12.6));
+      return Math.max(18, Math.min(200, estimatedFrameW / 11.4));
     }
-    return Math.max(14, Math.min(180, estimatedFrameW / 15.85));
+    return Math.max(14, Math.min(180, estimatedFrameW / 13.4));
   }, [pageData, estimatedFrameW]);
 
+  // Exact binary-search uniform fit (10 steps = sub-0.2px accuracy at ANY screen size from 320px phone to 1440px spread)
   useLayoutEffect(() => {
     if (!pageData || !fontReady || loading) return;
     const wrapper = linesContainerRef.current;
     if (!wrapper) return;
 
-    const frameW = wrapper.clientWidth || (containerWidth > 0 ? containerWidth * 0.88 : 0);
+    const frameW = wrapper.clientWidth || (containerWidth > 0 ? containerWidth * (1 - marginRatio) : 0);
     if (frameW <= 40) return;
 
     const isOpening = pageData.is_opening_page;
-    const startPx = isOpening
-      ? Math.max(18, Math.min(200, frameW / 12.6))
-      : Math.max(14, Math.min(180, frameW / 15.85));
-    // Safe proportional floor allows dense lines (e.g. 98:6, 89:2) to fit completely with zero clipping
-    const minPx = isOpening ? Math.max(14, frameW / 17.5) : Math.max(11, frameW / 20.5);
+    const maxPx = isOpening
+      ? Math.max(18, Math.min(200, frameW / 10.6))
+      : Math.max(14, Math.min(180, frameW / 13.0));
+    const minPx = isOpening ? Math.max(14, frameW / 17.5) : Math.max(10.5, frameW / 21.0);
 
     const lineEls = Array.from(lineRefs.current.values()).filter(
       (el) => el && el.isConnected && el.clientWidth > 20
     );
     if (lineEls.length === 0) return;
 
-    let uniformPx = startPx;
-    for (const el of lineEls) {
-      el.style.fontSize = `${uniformPx.toFixed(2)}px`;
-    }
-
-    // 1) Synchronous uniform fit using exact post-layout widths (zero CSS font-size transitions!)
-    let guard = 0;
-    while (uniformPx > minPx && guard < 28) {
-      const anyOverflow = lineEls.some((el) => el.scrollWidth > el.clientWidth + 1.5);
-      if (!anyOverflow) break;
-      uniformPx = Math.max(minPx, uniformPx - 0.35);
+    const fitsAll = (px: number) => {
       for (const el of lineEls) {
-        el.style.fontSize = `${uniformPx.toFixed(2)}px`;
+        el.style.fontSize = `${px.toFixed(2)}px`;
       }
-      guard += 1;
-    }
-
-    // 2) Micro-fit any single unusually wide line without shrinking the rest of the page
-    for (const el of lineEls) {
-      let lineSize = uniformPx;
-      let lineGuard = 0;
-      while (el.scrollWidth > el.clientWidth + 1.5 && lineSize > minPx && lineGuard < 14) {
-        lineSize = Math.max(minPx, lineSize - 0.35);
-        el.style.fontSize = `${lineSize.toFixed(2)}px`;
-        lineGuard += 1;
+      // Measure pure sum of word button widths so flex justification & margin badges never skew overflow detection
+      for (const el of lineEls) {
+        let sumW = 0;
+        for (let i = 0; i < el.children.length; i++) {
+          sumW += (el.children[i] as HTMLElement).getBoundingClientRect().width;
+        }
+        if (sumW > el.getBoundingClientRect().width + 0.5) return false;
       }
-    }
+      return true;
+    };
 
-    // 3) Re-verify once on the next frame after Chromium completes fresh FontFace raster shaping
+    const solveUniformSize = () => {
+      if (fitsAll(maxPx)) {
+        return maxPx;
+      }
+      let lo = minPx;
+      let hi = maxPx;
+      for (let step = 0; step < 10; step++) {
+        const mid = (lo + hi) / 2;
+        if (fitsAll(mid)) lo = mid;
+        else hi = mid;
+      }
+      for (const el of lineEls) {
+        el.style.fontSize = `${lo.toFixed(2)}px`;
+      }
+      return lo;
+    };
+
+    const applyFit = () => {
+      const uniformPx = solveUniformSize();
+      // Safety micro-fit ONLY if a single extraordinarily dense line still exceeds column width
+      for (const el of lineEls) {
+        let lineSize = uniformPx;
+        for (let g = 0; g < 10 && lineSize > minPx; g++) {
+          let sumW = 0;
+          for (let i = 0; i < el.children.length; i++) {
+            sumW += (el.children[i] as HTMLElement).getBoundingClientRect().width;
+          }
+          if (sumW <= el.getBoundingClientRect().width + 0.5) break;
+          lineSize = Math.max(minPx, lineSize - 0.5);
+          el.style.fontSize = `${lineSize.toFixed(2)}px`;
+        }
+      }
+    };
+
+    applyFit();
+
+    // Re-verify once on the next animation frame after Chromium finishes FontFace glyph rasterization
     let rafId = 0;
     rafId = window.requestAnimationFrame(() => {
-      const wNow = wrapper.clientWidth;
-      if (wNow <= 40) return;
-      const freshStart = isOpening
-        ? Math.max(18, Math.min(200, wNow / 12.6))
-        : Math.max(14, Math.min(180, wNow / 15.85));
-      const freshMin = isOpening ? Math.max(14, wNow / 17.5) : Math.max(11, wNow / 20.5);
-      let px = freshStart;
-      for (const el of lineEls) el.style.fontSize = `${px.toFixed(2)}px`;
-      let g = 0;
-      while (px > freshMin && g < 28) {
-        if (!lineEls.some((el) => el.clientWidth > 20 && el.scrollWidth > el.clientWidth + 1.5)) break;
-        px = Math.max(freshMin, px - 0.35);
-        for (const el of lineEls) el.style.fontSize = `${px.toFixed(2)}px`;
-        g += 1;
-      }
+      if (wrapper.clientWidth > 40) applyFit();
     });
 
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [pageData, fontReady, loading, containerWidth, compact]);
+  }, [pageData, fontReady, loading, containerWidth, compact, marginRatio, fullBleed, fillViewportHeight]);
 
   const effectiveBg = darkMode ? '#0F1816' : pageBg || '#FBF4E1';
-  const effectiveInk = darkMode ? '#EEF3F0' : textColor || '#161D18';
+  const effectiveInk = darkMode ? '#F4F8F5' : textColor || '#0D1410';
   const effectiveHighlight = darkMode
     ? 'rgba(200, 158, 74, 0.25)'
     : highlightColor || 'rgba(184, 142, 59, 0.22)';
@@ -660,16 +676,22 @@ export function QcfMadinahPage({
   );
   const hasSajdaOnPage = pageSajdas.length > 0;
 
+  function formatFullSurahName(raw?: string, fallbackNum?: number): string {
+    const clean = (raw || '').trim();
+    if (!clean) return fallbackNum ? `سورة ${toArabicDigits(fallbackNum)}` : '';
+    return clean.startsWith('سورة') ? clean : `سورة ${clean}`;
+  }
+
   const headerSurahNames = useMemo(() => {
     if (!pageData) return '';
     return pageData.surah_numbers
-      .map((num) => surahNameMap.get(num) || `سورة ${toArabicDigits(num)}`)
+      .map((num) => formatFullSurahName(surahNameMap.get(num), num))
       .join(' · ');
   }, [pageData, surahNameMap]);
 
   function getSurahTitle(surahNum?: number): string {
     if (!surahNum) return '';
-    return surahNameMap.get(surahNum) || `سورة ${toArabicDigits(surahNum)}`;
+    return formatFullSurahName(surahNameMap.get(surahNum), surahNum);
   }
 
   function formatRubLabel(info: RubStartInfo): string {
@@ -691,11 +713,21 @@ export function QcfMadinahPage({
     return Math.min(30, Math.max(1, Math.ceil(rub / 8)));
   }
 
-  const rawOuterMargin = (containerWidth || 400) * 0.11;
-  const rubBadgeSize = Math.round(
-    Math.min(54, Math.max(Math.min(34, rawOuterMargin - 2), (containerWidth || 400) * 0.098))
-  );
-  const rubOuterOffsetPx = Math.round((rawOuterMargin + rubBadgeSize) / 2);
+  const pageWidthRef = containerWidth || 400;
+  const rawOuterMargin = pageWidthRef * (fullBleed ? 0.016 : 0.085);
+  const rubBadgeSize = fullBleed
+    ? 26
+    : Math.round(
+        Math.min(48, Math.max(24, Math.min(rawOuterMargin - 2, pageWidthRef * 0.078)))
+      );
+  const rubOuterOffsetPx = fullBleed ? 0 : Math.round((rawOuterMargin + rubBadgeSize) / 2);
+
+  // Proportional chrome typography matched directly to the scanned Madinah Mushaf (slightly larger when fullBleed)
+  const chromeScale = fullBleed ? 1.12 : 1;
+  const headerFontSizePx = Math.round(Math.max(11, Math.min(28, pageWidthRef * 0.036 * chromeScale)));
+  const footerFontSizePx = Math.round(Math.max(11, Math.min(26, pageWidthRef * 0.034 * chromeScale)));
+  const bannerFontSizePx = Math.round(Math.max(13, Math.min(32, pageWidthRef * 0.044 * chromeScale)));
+  const bismillahFontSizePx = Math.round(Math.max(15, Math.min(44, pageWidthRef * 0.062 * chromeScale)));
 
   function renderSurahBanner(surahNum?: number, compactTop = false) {
     const title = getSurahTitle(surahNum);
@@ -710,7 +742,7 @@ export function QcfMadinahPage({
     return (
       <div
         className={`relative w-full flex items-center justify-center select-none ${
-          compactTop ? 'h-[34px] mb-1' : 'h-full max-h-[46px] min-h-[26px]'
+          compactTop ? 'h-[34px]' : 'h-[92%]'
         }`}
       >
         <svg
@@ -752,10 +784,10 @@ export function QcfMadinahPage({
           />
         </svg>
         <span
-          className="pointer-events-none absolute inset-0 flex items-center justify-center font-quran leading-none whitespace-nowrap px-[22%]"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center font-quran leading-none whitespace-nowrap px-[20%]"
           style={{
             color: effectiveInk,
-            fontSize: compactTop ? 'clamp(13px, 2.2vw, 17px)' : 'clamp(14px, 2.4vw, 19px)',
+            fontSize: compactTop ? `${Math.round(bannerFontSizePx * 0.9)}px` : `${bannerFontSizePx}px`,
           }}
         >
           {title}
@@ -774,7 +806,7 @@ export function QcfMadinahPage({
             key={`ln-${line.line_number}`}
             aria-hidden="true"
             className="w-full shrink-0"
-            style={{ height: isOpening ? '1.8rem' : '6.4%' }}
+            style={{ height: isOpening ? '1.8rem' : '6.6667%' }}
           />
         );
       }
@@ -782,7 +814,7 @@ export function QcfMadinahPage({
         <div
           key={`ln-${line.line_number}`}
           className="w-full flex items-center justify-center shrink-0"
-          style={{ height: isOpening ? 'auto' : '6.4%' }}
+          style={{ height: isOpening ? 'auto' : '6.6667%' }}
         >
           {renderSurahBanner(line.surah_number)}
         </div>
@@ -796,7 +828,7 @@ export function QcfMadinahPage({
             key={`ln-${line.line_number}`}
             aria-hidden="true"
             className="w-full shrink-0"
-            style={{ height: isOpening ? '1.5rem' : '6.2%' }}
+            style={{ height: isOpening ? '1.5rem' : '6.6667%' }}
           />
         );
       }
@@ -804,11 +836,14 @@ export function QcfMadinahPage({
         <div
           key={`ln-${line.line_number}`}
           className="w-full flex items-center justify-center shrink-0"
-          style={{ height: isOpening ? 'auto' : '6.2%' }}
+          style={{ height: isOpening ? 'auto' : '6.6667%' }}
         >
           <span
-            className="font-quran text-[clamp(13px,2.8vw,22px)] leading-none whitespace-nowrap"
-            style={{ color: effectiveInk }}
+            className="font-quran leading-none whitespace-nowrap"
+            style={{
+              color: effectiveInk,
+              fontSize: `${bismillahFontSizePx}px`,
+            }}
           >
             {BISMILLAH}
           </span>
@@ -822,7 +857,7 @@ export function QcfMadinahPage({
           key={`ln-${line.line_number}`}
           aria-hidden="true"
           className="w-full"
-          style={{ height: isOpening ? '0' : '6.2%' }}
+          style={{ height: isOpening ? '0' : '6.6667%' }}
         />
       );
     }
@@ -854,31 +889,22 @@ export function QcfMadinahPage({
     return (
       <div
         key={`ln-${line.line_number}`}
-        ref={(node) => {
-          if (node) lineRefs.current.set(line.line_number, node);
-          else lineRefs.current.delete(line.line_number);
-        }}
-        dir="rtl"
-        className={`relative w-full flex items-center flex-nowrap whitespace-nowrap overflow-visible leading-none ${
-          tasmiMode ? 'select-none' : 'select-text'
-        } ${shouldCenter ? 'justify-center gap-[0.22em]' : 'justify-between'}`}
-        style={{
-          fontFamily,
-          fontSize: targetUniformPx ? `${targetUniformPx.toFixed(2)}px` : undefined,
-          color: effectiveInk,
-          height: isOpening ? 'auto' : '6.25%',
-          fontSynthesis: 'none',
-          textRendering: 'optimizeLegibility',
-          WebkitFontSmoothing: 'antialiased',
-        }}
+        className="relative w-full shrink-0"
+        style={{ height: isOpening ? 'auto' : '6.6667%' }}
       >
         {lineRubStarts.length > 0 && (
           <div
-            className="absolute top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-0.5 select-none"
+            className={`absolute z-20 flex flex-col items-center gap-0.5 select-none ${
+              fullBleed ? '-top-3.5' : 'top-1/2 -translate-y-1/2'
+            }`}
             style={
-              isOddPageLine
-                ? { right: `-${rubOuterOffsetPx}px` }
-                : { left: `-${rubOuterOffsetPx}px` }
+              fullBleed
+                ? isOddPageLine
+                  ? { right: '-2px' }
+                  : { left: '-2px' }
+                : isOddPageLine
+                  ? { right: `-${rubOuterOffsetPx}px` }
+                  : { left: `-${rubOuterOffsetPx}px` }
             }
           >
             {lineRubStarts.map((info) => {
@@ -966,6 +992,24 @@ export function QcfMadinahPage({
             })}
           </div>
         )}
+        <div
+          ref={(node) => {
+            if (node) lineRefs.current.set(line.line_number, node);
+            else lineRefs.current.delete(line.line_number);
+          }}
+          dir="rtl"
+          className={`w-full h-full flex items-center flex-nowrap whitespace-nowrap overflow-visible leading-none ${
+            tasmiMode ? 'select-none' : 'select-text'
+          } ${shouldCenter ? 'justify-center gap-[0.2em]' : 'justify-between'}`}
+          style={{
+            fontFamily,
+            fontSize: targetUniformPx ? `${targetUniformPx.toFixed(2)}px` : undefined,
+            color: effectiveInk,
+            fontSynthesis: 'none',
+            textRendering: 'optimizeLegibility',
+            WebkitFontSmoothing: 'antialiased',
+          }}
+        >
         {line.words.map((word) => {
           const isActive = Boolean(activeAyahKey && word.verse_key === activeAyahKey);
           const isEndMarker = word.char_type_name === 'end';
@@ -1183,6 +1227,7 @@ export function QcfMadinahPage({
             </button>
           );
         })}
+        </div>
       </div>
     );
   }
@@ -1231,36 +1276,44 @@ export function QcfMadinahPage({
         </div>
       )}
 
-      {/* Frameless Madinah Mushaf HD Portrait Aspect Ratio (1 : 1.52) matching user's exact page 8 PNG spacing:
-          - Odd (Right) page: wider outer RIGHT margin, tighter inner LEFT margin
-          - Even (Left) page: wider outer LEFT margin, tighter inner RIGHT margin
-          - Clean frameless parchment with plain header and centered page number */}
+      {/* Exact Scanned Madinah Mushaf Geometry (1875 × 3104 px -> aspect 1 : 1.6555)
+          - Symmetric horizontal text box margins: 8.8% left / 8.8% right (82.4% text width)
+          - Running header band: top 0.8%..6.5%
+          - Exact 15-line text area: top 9.8%..91.4% (81.6% height, each line = 1/15)
+          - Centered Arabic-Indic page number footer: bottom 1.2%..6.8% */}
       <article
         ref={containerRef}
         aria-label={`صفحة ${pageNumber} من مصحف المدينة بخط عثمان طه (QCF V2)`}
-        className={`relative w-full aspect-[1/1.52] rounded-none overflow-hidden transition-colors flex flex-col justify-between ${
-          pageNumber % 2 === 1
-            ? 'pr-[11%] pl-[8.5%] pt-[5.4%] pb-[5%]'
-            : 'pl-[11%] pr-[8.5%] pt-[5.4%] pb-[5%]'
+        className={`relative w-full rounded-none overflow-hidden transition-colors ${
+          fullBleed && fillViewportHeight
+            ? 'h-[100dvh]'
+            : pageData?.is_opening_page
+              ? 'aspect-[1542/2074]'
+              : 'aspect-[1875/3104]'
         }`}
         style={{
           backgroundColor: effectiveBg,
           color: effectiveInk,
-          minHeight: minHeightPx ? `${minHeightPx}px` : undefined,
         }}
       >
-        {/* Plain Running Top Header (Zero boxes, zero underlines — exact match to page 8 PNG reference) */}
+        {/* Running Top Header pinned to exact scanned header zone */}
         {(() => {
           const isOddPage = pageNumber % 2 === 1;
           const juzNode = (
-            <span className="inline-flex items-center text-[clamp(10px,1.8vw,14px)] font-quran leading-tight whitespace-nowrap opacity-90">
+            <span
+              className="inline-flex items-center font-quran leading-tight whitespace-nowrap opacity-95"
+              style={{ fontSize: `${headerFontSizePx}px` }}
+            >
               {pageData
                 ? JUZ_ARABIC_NAMES[pageData.juz_number] || `الجزء ${toArabicDigits(pageData.juz_number)}`
                 : ''}
             </span>
           );
           const surahNode = (
-            <span className="inline-flex items-center gap-1.5 text-[clamp(10px,1.8vw,14px)] font-quran leading-tight whitespace-nowrap opacity-90">
+            <span
+              className="inline-flex items-center gap-1.5 font-quran leading-tight whitespace-nowrap opacity-95"
+              style={{ fontSize: `${headerFontSizePx}px` }}
+            >
               {hasSajdaOnPage && (
                 <button
                   type="button"
@@ -1282,7 +1335,7 @@ export function QcfMadinahPage({
                       setSajdaInfoOpen(true);
                     }
                   }}
-                  className="inline-flex items-center justify-center min-w-[26px] min-h-[26px] px-1 rounded-full text-[#B88E3B] text-[1.15em] hover:bg-[#B88E3B]/15 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center min-w-[24px] min-h-[24px] px-0.5 rounded-full text-[#B88E3B] text-[1.15em] hover:bg-[#B88E3B]/15 transition-colors cursor-pointer"
                 >
                   ۩
                 </button>
@@ -1293,7 +1346,13 @@ export function QcfMadinahPage({
 
           return (
             <header
-              className="flex items-end justify-between gap-2 pb-[2.6%] shrink-0"
+              className={`absolute flex justify-between gap-2 z-10 ${
+                fullBleed
+                  ? fillViewportHeight
+                    ? 'top-[max(6px,env(safe-area-inset-top,0px))] inset-x-[2.2%] h-[34px] items-center pb-0'
+                    : 'top-[1.4%] inset-x-[2.2%] h-[5.6%] items-end pb-[0.4%]'
+                  : 'top-[1.8%] inset-x-[8.5%] h-[6.2%] items-end pb-[0.5%]'
+              }`}
               style={{ color: effectiveInk }}
             >
               {isOddPage ? (
@@ -1311,12 +1370,20 @@ export function QcfMadinahPage({
           );
         })()}
 
-        {/* Clean Frameless Content Container (keeps ornate opening frame on p1-2 only) */}
+        {/* Exact 15-Line Text Area: exact scanned margins normally, edge-to-edge fullBleed in mobile fullscreen */}
         <div
-          className={`relative flex-1 min-h-0 flex flex-col ${
-            pageData?.is_opening_page
-              ? 'madinah-opening-frame rounded-[2px] overflow-hidden px-[9%] py-[11%] justify-center'
-              : 'py-[1.4%] justify-between'
+          className={`absolute flex flex-col ${
+            fullBleed
+              ? pageData?.is_opening_page
+                ? fillViewportHeight
+                  ? 'inset-x-[3%] top-[calc(max(6px,env(safe-area-inset-top,0px))+40px)] bottom-[calc(max(6px,env(safe-area-inset-bottom,0px))+34px)] madinah-opening-frame rounded-[2px] overflow-hidden px-[6%] py-[8%] justify-center'
+                  : 'inset-x-[3%] top-[8%] bottom-[8%] madinah-opening-frame rounded-[2px] overflow-hidden px-[7%] py-[9%] justify-center'
+                : fillViewportHeight
+                  ? 'inset-x-[1.6%] top-[calc(max(6px,env(safe-area-inset-top,0px))+38px)] bottom-[calc(max(6px,env(safe-area-inset-bottom,0px))+30px)] justify-between'
+                  : 'inset-x-[1.6%] top-[8.2%] bottom-[7.4%] justify-between'
+              : pageData?.is_opening_page
+                ? 'inset-x-[8.5%] top-[9%] bottom-[9%] madinah-opening-frame rounded-[2px] overflow-hidden px-[9%] py-[11%] justify-center'
+                : 'inset-x-[8.5%] top-[9.8%] bottom-[8.9%] justify-between'
           }`}
           style={{ backgroundColor: effectiveBg }}
         >
@@ -1342,26 +1409,38 @@ export function QcfMadinahPage({
           ) : (
             <div
               ref={linesContainerRef}
-              className={`w-full flex flex-col ${
-                pageData?.is_opening_page ? 'justify-center gap-[3.6%]' : 'h-full justify-between'
+              className={`relative w-full flex flex-col ${
+                pageData?.is_opening_page ? 'justify-center gap-[3.6%]' : 'h-full'
               }`}
             >
-              {/* For split-page surahs (18 verified pages) show the Surah banner above line 1 in single-page mode */}
+              {/* For split-page surahs (18 verified pages) show the Surah banner cleanly above line 1 in single-page mode */}
               {spreadSide === 'single' &&
                 pageData?.split_surah_top &&
-                !(tasmiMode && strictBlankMarkersOnly) &&
-                renderSurahBanner(pageData.split_surah_top, true)}
+                !(tasmiMode && strictBlankMarkersOnly) && (
+                  <div className="absolute -top-[5.2%] inset-x-0 z-10">
+                    {renderSurahBanner(pageData.split_surah_top, true)}
+                  </div>
+                )}
               {pageData?.lines.map((line) => renderLine(line))}
             </div>
           )}
         </div>
 
-        {/* Plain Centered Arabic-Indic Page Number (exact match to page 8 PNG reference) */}
+        {/* Centered Arabic-Indic Page Number pinned to exact scanned footer zone */}
         <footer
-          className="pt-[2.8%] flex items-center justify-center shrink-0"
+          className={`absolute flex items-center justify-center z-10 ${
+            fullBleed
+              ? fillViewportHeight
+                ? 'bottom-[max(4px,env(safe-area-inset-bottom,0px))] inset-x-[2.2%] h-[26px]'
+                : 'bottom-[1.2%] inset-x-[2.2%] h-[4.8%]'
+              : 'bottom-[1.6%] inset-x-[8.5%] h-[5.2%]'
+          }`}
           style={{ color: effectiveInk }}
         >
-          <span className="text-[clamp(11px,1.8vw,15px)] font-quran leading-none opacity-90">
+          <span
+            className="font-quran leading-none opacity-95"
+            style={{ fontSize: `${footerFontSizePx}px` }}
+          >
             {toArabicDigits(pageNumber)}
           </span>
         </footer>

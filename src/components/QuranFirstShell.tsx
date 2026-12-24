@@ -241,8 +241,37 @@ export function QuranFirstShell({
   );
   const [userPinnedOrientation, setUserPinnedOrientation] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const [zoomHudVisible, setZoomHudVisible] = useState(false);
+  const zoomHideTimerRef = useRef<number | null>(null);
   const [autoFlipEnabled, setAutoFlipEnabled] = useState(false);
   const [autoFlipSeconds, setAutoFlipSeconds] = useState(30);
+
+  const revealZoomHud = useCallback((durationMs = 2000) => {
+    setZoomHudVisible(true);
+    if (zoomHideTimerRef.current) window.clearTimeout(zoomHideTimerRef.current);
+    zoomHideTimerRef.current = window.setTimeout(() => {
+      setZoomHudVisible(false);
+      zoomHideTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    if (Math.abs(zoom - 1) <= 0.01) {
+      if (zoomHideTimerRef.current) {
+        window.clearTimeout(zoomHideTimerRef.current);
+        zoomHideTimerRef.current = null;
+      }
+      setZoomHudVisible(false);
+      return;
+    }
+    revealZoomHud(2000);
+  }, [zoom, revealZoomHud]);
+
+  useEffect(() => {
+    return () => {
+      if (zoomHideTimerRef.current) window.clearTimeout(zoomHideTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const syncViewport = () => {
@@ -285,6 +314,7 @@ export function QuranFirstShell({
   const [chromeVisible, setChromeVisible] = useState(true);
   const [edgesVisible, setEdgesVisible] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const chromeHideTimerRef = useRef<number | null>(null);
   const anyOverlayOpen =
@@ -337,24 +367,52 @@ export function QuranFirstShell({
 
   // Track native browser fullscreen state (for OS/browser taskbar hiding)
   useEffect(() => {
-    const onFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsNativeFullscreen(fs);
+      if (!fs) setIsPseudoFullscreen(false);
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  const isFullscreenActive = isNativeFullscreen || isPseudoFullscreen;
+  const isMobileFullscreen = isFullscreenActive && viewport.w < 1024;
+  const isMobilePortraitFullscreen = isMobileFullscreen && viewport.h >= viewport.w;
 
   const toggleNativeFullscreen = useCallback(() => {
     if (typeof document === 'undefined') return;
     if (document.fullscreenElement) {
       void document.exitFullscreen?.().catch(() => undefined);
-    } else {
-      void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      setIsPseudoFullscreen(false);
+      return;
     }
-  }, []);
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      return;
+    }
+    // Hide floating bars immediately so the page fills the screen unobstructed
+    setChromeVisible(false);
+    const req = document.documentElement.requestFullscreen;
+    if (typeof req === 'function') {
+      req
+        .call(document.documentElement)
+        .catch(() => setIsPseudoFullscreen(true));
+    } else {
+      // Fallback for iOS Safari where element.requestFullscreen is unavailable
+      setIsPseudoFullscreen(true);
+    }
+  }, [isPseudoFullscreen]);
 
-  // Keyboard toggle ('m' or Escape reveals taskbar cleanly when no menu is open)
+  // Keyboard toggle ('m' reveals taskbar cleanly; Escape exits CSS fallback fullscreen)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (anyOverlayOpen) return;
+      if (e.key === 'Escape' && isPseudoFullscreen) {
+        setIsPseudoFullscreen(false);
+        setChromeVisible(true);
+        return;
+      }
       if (e.key === 'm' || e.key === 'M') {
         setChromeVisible((v) => {
           const next = !v;
@@ -365,7 +423,7 @@ export function QuranFirstShell({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [anyOverlayOpen, scheduleChromeHide]);
+  }, [anyOverlayOpen, isPseudoFullscreen, scheduleChromeHide]);
 
   useEffect(() => {
     if (!editionMenuOpen) return;
@@ -433,6 +491,8 @@ export function QuranFirstShell({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const shouldKeepListeningRef = useRef(false);
   const committedTokensRef = useRef<string[]>([]);
+  const skipSessionFinalCountRef = useRef<number>(0);
+  const jumpPendingOverlapNormRef = useRef<string[]>([]);
   const finalMatchRef = useRef<LiveMatchState>(createInitialMatchState());
   const pageWordsRef = useRef<QcfWord[]>([]);
   const autoLocateModeRef = useRef(false);
@@ -442,6 +502,7 @@ export function QuranFirstShell({
     verseKey: string;
     page: number;
     initialTokens: string[];
+    startWordOffset: number;
   } | null>(null);
   const tasmiLevelRef = useRef(tasmiLevel);
   const tasmiPaceRef = useRef(tasmiPace);
@@ -654,6 +715,8 @@ export function QuranFirstShell({
   const resetTasmiMatch = useCallback(() => {
     stopLiveListening();
     committedTokensRef.current = [];
+    skipSessionFinalCountRef.current = 0;
+    jumpPendingOverlapNormRef.current = [];
     const fresh = createInitialMatchState();
     finalMatchRef.current = fresh;
     setMatchState(fresh);
@@ -698,11 +761,16 @@ export function QuranFirstShell({
         const newFinalTokens = tokenizeArabicWords(finalParts.join(' '));
         sessionFinalTokens = newFinalTokens;
         const interimTokens = tokenizeArabicWords(interimParts.join(' '));
-        const combinedFinal = [...committedTokensRef.current, ...newFinalTokens];
 
-        // Free-Recitation Auto-Locate: detect recited verse from anywhere in the Quran, jump straight to its page, keep prior ayahs visible & reveal immediately!
+        // Trim any final tokens that were already consumed during an auto-locate jump in this same session
+        const postJumpFinals =
+          skipSessionFinalCountRef.current > 0
+            ? newFinalTokens.slice(skipSessionFinalCountRef.current)
+            : newFinalTokens;
+
+        // Free-Recitation Auto-Locate: detect recited verse from anywhere in the Quran, jump straight to its page, keep prior ayahs visible & mark spoken words immediately as correct!
         if (autoLocateModeRef.current) {
-          const allProbeTokens = [...combinedFinal, ...interimTokens];
+          const allProbeTokens = [...committedTokensRef.current, ...newFinalTokens, ...interimTokens];
           const probeText = allProbeTokens.join(' ').trim();
           setInterimText(probeText);
           if (!locatingInFlightRef.current && allProbeTokens.length >= 2) {
@@ -716,23 +784,33 @@ export function QuranFirstShell({
                 }
                 const targetVerseKey = `${found.surah}:${found.ayah}`;
                 const trimmedSpoken = trimOpeningRecitationTokens(allProbeTokens);
+                const startOffset = Math.max(0, found.matchedStartIndex || 0);
                 autoLocateModeRef.current = false;
                 setAutoLocateMode(false);
                 setAutoLocateStatus(
                   `تم الفتح على ${found.surahName} — آية ${toArabicDigits(found.ayah)} (ص ${toArabicDigits(found.page)})`
                 );
 
-                // Reset committed speech base so subsequent recognition events continue cleanly from right after the jump
-                const startPayload = {
+                // Remember how many session tokens have already been consumed so subsequent onresult events
+                // continue matching smoothly right from the next word without replaying pre-jump words as errors!
+                skipSessionFinalCountRef.current = sessionFinalTokens.length;
+                jumpPendingOverlapNormRef.current = [...interimTokens]
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                committedTokensRef.current = [];
+                pendingTasmiStartRef.current = {
                   verseKey: targetVerseKey,
                   page: found.page,
                   initialTokens: trimmedSpoken,
+                  startWordOffset: startOffset,
                 };
-                committedTokensRef.current = [];
-                pendingTasmiStartRef.current = startPayload;
 
                 if (found.page === pageNumber && pageWordsRef.current.length > 0) {
-                  const seeded = seedMatchStateAtVerse(pageWordsRef.current, targetVerseKey);
+                  const seeded = seedMatchStateAtVerse(
+                    pageWordsRef.current,
+                    targetVerseKey,
+                    startOffset
+                  );
                   const progressed =
                     trimmedSpoken.length > 0
                       ? processTranscriptTokens(seeded, pageWordsRef.current, trimmedSpoken, {
@@ -749,7 +827,7 @@ export function QuranFirstShell({
                     correctCount: progressed.correctCount,
                     lastFeedback: progressed.lastFeedback,
                     lastProcessedTokenCount: 0,
-                    spokenTokensHistory: [],
+                    spokenTokensHistory: [...trimmedSpoken],
                     finished: progressed.finished,
                   };
                   setMatchState(finalMatchRef.current);
@@ -771,6 +849,27 @@ export function QuranFirstShell({
           return;
         }
 
+        // Wait cleanly if a cross-page auto-locate jump is still loading target page glyphs
+        if (pendingTasmiStartRef.current) {
+          setInterimText(interimParts.join(' ').trim());
+          return;
+        }
+
+        // Drop already-revealed interim tokens echoed by the same recognition frame immediately after jump
+        let effectiveInterim = interimTokens;
+        if (jumpPendingOverlapNormRef.current.length > 0) {
+          const overlapLen = jumpPendingOverlapNormRef.current.length;
+          if (postJumpFinals.length > 0) {
+            jumpPendingOverlapNormRef.current = [];
+          } else if (interimTokens.length >= overlapLen) {
+            effectiveInterim = interimTokens.slice(overlapLen);
+          } else {
+            effectiveInterim = [];
+          }
+        }
+
+        const combinedFinal = [...committedTokensRef.current, ...postJumpFinals];
+
         if (combinedFinal.length > finalMatchRef.current.lastProcessedTokenCount) {
           finalMatchRef.current = processTranscriptTokens(
             finalMatchRef.current,
@@ -786,11 +885,11 @@ export function QuranFirstShell({
         }
 
         let displayState = finalMatchRef.current;
-        if (interimTokens.length > 0) {
+        if (effectiveInterim.length > 0) {
           displayState = processTranscriptTokens(
             finalMatchRef.current,
             pageWordsRef.current,
-            [...combinedFinal, ...interimTokens],
+            [...combinedFinal, ...effectiveInterim],
             {
               allowBismillahSkip,
               isFinalChunk: false,
@@ -813,9 +912,15 @@ export function QuranFirstShell({
       };
 
       rec.onend = () => {
-        if (sessionFinalTokens.length > 0) {
-          committedTokensRef.current = [...committedTokensRef.current, ...sessionFinalTokens];
+        const leftoverFinals =
+          skipSessionFinalCountRef.current > 0
+            ? sessionFinalTokens.slice(skipSessionFinalCountRef.current)
+            : sessionFinalTokens;
+        if (leftoverFinals.length > 0) {
+          committedTokensRef.current = [...committedTokensRef.current, ...leftoverFinals];
         }
+        skipSessionFinalCountRef.current = 0;
+        jumpPendingOverlapNormRef.current = [];
         if (shouldKeepListeningRef.current) {
           const delay = getTasmiPaceMeta(tasmiPaceRef.current).restartDelayMs;
           window.setTimeout(() => bootRecognizer(), delay);
@@ -893,7 +998,12 @@ export function QuranFirstShell({
       setMatchState(seeded);
       pendingTasmiStartRef.current = null;
     } else {
-      pendingTasmiStartRef.current = { verseKey, page: targetPage, initialTokens: [] };
+      pendingTasmiStartRef.current = {
+        verseKey,
+        page: targetPage,
+        initialTokens: [],
+        startWordOffset: 0,
+      };
       const fresh = createInitialMatchState();
       finalMatchRef.current = fresh;
       setMatchState(fresh);
@@ -922,7 +1032,7 @@ export function QuranFirstShell({
     if (!tasmiActive || !pending || pending.page !== pageNumber || pageWords.length === 0) {
       return;
     }
-    const seeded = seedMatchStateAtVerse(pageWords, pending.verseKey);
+    const seeded = seedMatchStateAtVerse(pageWords, pending.verseKey, pending.startWordOffset);
     const progressed =
       pending.initialTokens.length > 0
         ? processTranscriptTokens(seeded, pageWords, pending.initialTokens, {
@@ -939,7 +1049,7 @@ export function QuranFirstShell({
       correctCount: progressed.correctCount,
       lastFeedback: progressed.lastFeedback,
       lastProcessedTokenCount: 0,
-      spokenTokensHistory: [],
+      spokenTokensHistory: [...pending.initialTokens],
       finished: progressed.finished,
     };
     setMatchState(finalMatchRef.current);
@@ -1138,7 +1248,14 @@ export function QuranFirstShell({
   }
 
   function handleTouchEnd(ev: React.TouchEvent) {
-    if (ev.touches.length < 2) pinchStartDist.current = null;
+    if (ev.touches.length < 2 && pinchStartDist.current) {
+      pinchStartDist.current = null;
+      if (Math.abs(zoom - 1) > 0.01) {
+        revealZoomHud(2000);
+      }
+    } else if (ev.touches.length < 2) {
+      pinchStartDist.current = null;
+    }
     if (anyOverlayOpen) {
       touchStartX.current = null;
       touchStartY.current = null;
@@ -1217,7 +1334,10 @@ export function QuranFirstShell({
     <div
       dir="rtl"
       className="fixed inset-0 h-[100dvh] w-screen flex flex-col overflow-hidden select-none transition-colors"
-      style={{ backgroundColor: effectiveMarginBg, color: effectiveTextColor }}
+      style={{
+        backgroundColor: isMobileFullscreen ? effectivePageBg : effectiveMarginBg,
+        color: effectiveTextColor,
+      }}
       onWheel={handleWheelZoom}
       onMouseMove={(e) => {
         // Desktop: hovering near top edge reveals the taskbar; hovering near side edges reveals page arrows
@@ -1438,11 +1558,11 @@ export function QuranFirstShell({
           <button
             type="button"
             onClick={toggleNativeFullscreen}
-            aria-label={isNativeFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
-            title={isNativeFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
+            aria-label={isFullscreenActive ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
+            title={isFullscreenActive ? 'الخروج من ملء الشاشة' : 'ملء الشاشة الكامل'}
             className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[var(--bg-surface)]/85 border border-[var(--border-hairline)] text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] active:scale-95 transition-[background-color,transform] duration-75 shadow-sm touch-manipulation"
           >
-            {isNativeFullscreen ? (
+            {isFullscreenActive ? (
               <Minimize2 className="w-4 h-4 text-[#1C5A3C] dark:text-[#7FD1A6]" />
             ) : (
               <Maximize2 className="w-4 h-4" />
@@ -1476,7 +1596,9 @@ export function QuranFirstShell({
           if (chromeVisible) setChromeVisible(false);
           else revealChrome(3500);
         }}
-        className="relative flex-1 min-h-0 h-full w-full overflow-auto flex flex-col items-center px-1 sm:px-2 pb-2 pt-1"
+        className={`relative flex-1 min-h-0 h-full w-full flex flex-col items-center ${
+          isMobilePortraitFullscreen && zoom <= 1.02 ? 'overflow-hidden' : 'overflow-auto'
+        } ${isMobileFullscreen ? 'p-0' : 'px-0 sm:px-2 pb-1.5 pt-0.5 sm:pb-2 sm:pt-1'}`}
       >
         {/* Subtle Desktop Edge Page Arrows (appear only when hovering near sides or when taskbar is shown) */}
         <button
@@ -1511,22 +1633,14 @@ export function QuranFirstShell({
 
         {/* True Vector-Zoomable Page: balanced proportionally on tall mobile screens & centered vertically */}
         {(() => {
-          const baseWidth =
-            displayedPages.length === 2
+          const baseWidth = isMobileFullscreen
+            ? viewport.w
+            : displayedPages.length === 2
               ? Math.min(1440, Math.max(640, viewport.w - 16))
               : isPhoneLandscape
-              ? Math.max(480, viewport.w - 8)
-              : Math.min(920, Math.max(320, viewport.w - 8));
+                ? Math.max(480, viewport.w - 4)
+                : Math.min(920, Math.max(320, viewport.w - 2));
           const targetWidth = Math.round(baseWidth * zoom);
-          const isTallMobilePortrait =
-            !isPhoneLandscape &&
-            displayedPages.length === 1 &&
-            viewport.w < 640 &&
-            zoom <= 1.01 &&
-            viewport.h > targetWidth * 1.58;
-          const balancedMobileMinHeight = isTallMobilePortrait
-            ? Math.min(Math.round(viewport.h - 24), Math.round(targetWidth * 1.88))
-            : undefined;
 
           const renderSingleMushafPage = (
             pNum: number,
@@ -1541,20 +1655,28 @@ export function QuranFirstShell({
                     .find((w) => w.char_type_name === 'word');
                   if (firstAyah) handleWordClick(firstAyah);
                 }}
-                className="relative w-full aspect-[1/1.52] overflow-hidden flex items-center justify-center p-1 cursor-pointer"
+                className={`relative w-full overflow-hidden flex items-center justify-center p-0 cursor-pointer ${
+                  isMobilePortraitFullscreen
+                    ? 'h-[100dvh]'
+                    : pNum === 1 || pNum === 2
+                      ? 'aspect-[1542/2074]'
+                      : 'aspect-[1875/3104]'
+                }`}
                 style={{
                   backgroundColor: effectivePageBg,
-                  minHeight: balancedMobileMinHeight ? `${balancedMobileMinHeight}px` : undefined,
                 }}
               >
                 <img
                   src={`/api/quran/image/${mushafEngine === 'maknon-std' ? 'std' : 'high'}/${pNum}`}
                   alt={`صفحة ${pNum} من مصحف المدينة المصوّر`}
-                  style={
-                    darkMode
+                  style={{
+                    ...(darkMode
                       ? { filter: 'invert(0.92) hue-rotate(180deg) brightness(1.04) contrast(1.03)' }
-                      : undefined
-                  }
+                      : {}),
+                    ...(isMobileFullscreen
+                      ? { transform: 'scale(1.13)', transformOrigin: 'center center' }
+                      : {}),
+                  }}
                   className="w-full h-full object-contain select-none"
                 />
               </div>
@@ -1592,14 +1714,17 @@ export function QuranFirstShell({
                 onToggleRevealWord={handleToggleRevealWord}
                 onSelectGharib={(word, entry) => setSelectedGharib({ word, entry })}
                 spreadSide={side}
+                fullBleed={isMobileFullscreen}
+                fillViewportHeight={isMobilePortraitFullscreen}
                 onSelectWord={handleWordClick}
-                minHeightPx={balancedMobileMinHeight}
               />
             );
 
           return (
             <div
-              className="mx-auto my-auto shrink-0 flex flex-col items-center px-1 sm:px-2"
+              className={`mx-auto my-auto shrink-0 flex flex-col items-center ${
+                isMobileFullscreen ? 'p-0' : 'px-0 sm:px-2'
+              }`}
               style={{
                 width: `${targetWidth}px`,
                 maxWidth: 'none',
@@ -1610,6 +1735,7 @@ export function QuranFirstShell({
                 isSpread={displayedPages.length === 2}
                 displayedPages={displayedPages}
                 renderPage={renderSingleMushafPage}
+                frameless={isMobileFullscreen}
                 pageBg={effectivePageBg}
                 darkMode={darkMode}
               >
@@ -2186,12 +2312,21 @@ export function QuranFirstShell({
         </div>
       )}
 
-      {/* Compact Floating Vector Zoom Controls (appears automatically whenever zoom !== 1) */}
+      {/* Compact Floating Vector Zoom Controls (auto-hides 2 seconds after zooming) */}
       {Math.abs(zoom - 1) > 0.01 && (
-        <div className="fixed top-14 left-3 z-30 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/95 border border-[var(--border-strong)] shadow-lg px-2 py-1 text-xs animate-fade-in">
+        <div
+          data-floating-bar="true"
+          onClick={(e) => e.stopPropagation()}
+          className={`fixed top-14 left-3 z-30 flex items-center gap-1 rounded-xl bg-[var(--bg-surface)]/95 border border-[var(--border-strong)] shadow-lg px-2 py-1 text-xs transition-opacity duration-300 ${
+            zoomHudVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
+        >
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))))}
+            onClick={() => {
+              setZoom((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))));
+              revealZoomHud(2000);
+            }}
             aria-label="تصغير الصفحة"
             className="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center touch-manipulation active:scale-95"
           >
@@ -2207,7 +2342,10 @@ export function QuranFirstShell({
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(2.6, Number((z + 0.15).toFixed(2))))}
+            onClick={() => {
+              setZoom((z) => Math.min(2.6, Number((z + 0.15).toFixed(2))));
+              revealZoomHud(2000);
+            }}
             aria-label="تكبير الصفحة"
             className="w-7 h-7 rounded-lg bg-[var(--bg-subtle)] flex items-center justify-center touch-manipulation active:scale-95"
           >

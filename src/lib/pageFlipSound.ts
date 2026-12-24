@@ -135,6 +135,117 @@ function schedulePaperRustle(
   patSrc.stop(settleStart + 0.2);
 }
 
+let autoUnlockInstalled = false;
+
+/**
+ * Unlocks Web Audio on the user's first touch/click/key gesture so subsequent
+ * mobile notification sounds play reliably when returning to or opening the app.
+ */
+export function installAudioAutoUnlock(): void {
+  if (autoUnlockInstalled || typeof window === 'undefined') return;
+  autoUnlockInstalled = true;
+  const unlock = () => {
+    try {
+      const ctx = getAudioContext();
+      if (ctx && ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      if (ctx && ctx.state === 'running') {
+        window.removeEventListener('pointerdown', unlock, true);
+        window.removeEventListener('touchstart', unlock, true);
+        window.removeEventListener('keydown', unlock, true);
+      }
+    } catch {
+      // ignore restricted audio contexts
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
+  window.addEventListener('touchstart', unlock, { capture: true, passive: true });
+  window.addEventListener('keydown', unlock, { capture: true, passive: true });
+}
+
+function scheduleGentleNotificationRustle(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const duration = 0.42;
+  const noise = getPaperNoiseBuffer(ctx);
+
+  // Soft silky single-sheet paper glide (slightly lighter & quieter than a full page turn)
+  const src = ctx.createBufferSource();
+  src.buffer = noise;
+
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = 'highpass';
+  highpass.frequency.setValueAtTime(600, now);
+
+  const bandpass = ctx.createBiquadFilter();
+  bandpass.type = 'bandpass';
+  bandpass.Q.setValueAtTime(0.72, now);
+  bandpass.frequency.setValueAtTime(980, now);
+  bandpass.frequency.exponentialRampToValueAtTime(1680, now + duration * 0.36);
+  bandpass.frequency.exponentialRampToValueAtTime(840, now + duration);
+
+  const soften = ctx.createBiquadFilter();
+  soften.type = 'lowpass';
+  soften.frequency.setValueAtTime(1950, now);
+
+  const gain = ctx.createGain();
+  const peak = 0.044;
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(peak * 0.6, now + 0.06);
+  gain.gain.linearRampToValueAtTime(peak, now + duration * 0.35);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+  src.connect(highpass);
+  highpass.connect(bandpass);
+  bandpass.connect(soften);
+  soften.connect(gain);
+  gain.connect(ctx.destination);
+  src.start(now);
+  src.stop(now + duration + 0.05);
+
+  // Gentle settle whisper
+  const settleStart = now + duration * 0.72;
+  const patSrc = ctx.createBufferSource();
+  patSrc.buffer = noise;
+
+  const patFilter = ctx.createBiquadFilter();
+  patFilter.type = 'lowpass';
+  patFilter.frequency.setValueAtTime(380, settleStart);
+
+  const patGain = ctx.createGain();
+  patGain.gain.setValueAtTime(0.0001, settleStart);
+  patGain.gain.linearRampToValueAtTime(0.015, settleStart + 0.025);
+  patGain.gain.exponentialRampToValueAtTime(0.0001, settleStart + 0.16);
+
+  patSrc.connect(patFilter);
+  patFilter.connect(patGain);
+  patGain.connect(ctx.destination);
+  patSrc.start(settleStart);
+  patSrc.stop(settleStart + 0.18);
+}
+
+/**
+ * Plays a subtle, gentle paper-flip sound cue when a reminder notification appears.
+ */
+export function playGentleNotificationSound(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'running') {
+      scheduleGentleNotificationRustle(ctx);
+    } else if (ctx.state === 'suspended') {
+      ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running') scheduleGentleNotificationRustle(ctx);
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // silently ignore autoplay or audio API restrictions
+  }
+}
+
 /**
  * Plays a subtle, realistic synthesized thin-paper Mushaf page-flip sound.
  * Uses zero network requests and varies slightly on every flip so it sounds completely organic.

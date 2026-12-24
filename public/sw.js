@@ -431,8 +431,40 @@ const SW_VIRTUE_REMINDERS = [
   },
 ];
 
+let pendingBgTimer = null;
+
+function buildNotificationOptions(body, tag, renotify) {
+  return {
+    body,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag,
+    dir: 'rtl',
+    lang: 'ar',
+    silent: false,
+    renotify,
+    vibrate: [80, 40, 80],
+    timestamp: Date.now(),
+    data: { url: '/' },
+  };
+}
+
+async function notifyClientsToPlaySound() {
+  try {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      if (client.visibilityState === 'visible') {
+        client.postMessage({ type: 'RATTIL_NOTIFICATION_SOUND' });
+      }
+    }
+  } catch {
+    // ignore postMessage errors
+  }
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
@@ -441,7 +473,7 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow('/');
+        return self.clients.openWindow(targetUrl);
       }
       return undefined;
     })
@@ -452,35 +484,64 @@ self.addEventListener('periodicsync', (event) => {
   if (event.tag === 'rattil-daily-reminder') {
     const pick = SW_VIRTUE_REMINDERS[Math.floor(Date.now() / 86400000) % SW_VIRTUE_REMINDERS.length];
     event.waitUntil(
-      self.registration.showNotification(pick.title, {
-        body: pick.body,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag: 'rattil-daily-quran-reminder',
-        dir: 'rtl',
-        lang: 'ar',
-        renotify: false,
-      })
+      Promise.all([
+        self.registration.showNotification(
+          pick.title,
+          buildNotificationOptions(pick.body, 'rattil-daily-quran-reminder', false)
+        ),
+        notifyClientsToPlaySound(),
+      ])
     );
   }
 });
 
 self.addEventListener('message', (event) => {
   const data = event.data;
-  if (!data || data.type !== 'SHOW_DEVICE_NOTIFICATION') return;
-  const title = typeof data.title === 'string' ? data.title : 'تذكير بقراءة القرآن';
-  const body = typeof data.body === 'string' ? data.body : '';
-  const tag = typeof data.tag === 'string' ? data.tag : 'rattil-reminder';
-  event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
-      tag,
-      dir: 'rtl',
-      lang: 'ar',
-      renotify: true,
-    })
-  );
-});
+  if (!data || !data.type) return;
 
+  if (data.type === 'CANCEL_BG_NOTIFICATION') {
+    if (pendingBgTimer) {
+      clearTimeout(pendingBgTimer);
+      pendingBgTimer = null;
+    }
+    return;
+  }
+
+  if (data.type === 'SCHEDULE_BG_NOTIFICATION') {
+    if (pendingBgTimer) {
+      clearTimeout(pendingBgTimer);
+      pendingBgTimer = null;
+    }
+    const delayMs = Math.max(10000, Math.min(24 * 60 * 60 * 1000, Number(data.delayMs) || 120000));
+    const title = typeof data.title === 'string' ? data.title : 'تذكير بقراءة القرآن';
+    const body = typeof data.body === 'string' ? data.body : '';
+    const tag = typeof data.tag === 'string' ? data.tag : 'rattil-bg-reminder';
+    pendingBgTimer = setTimeout(() => {
+      pendingBgTimer = null;
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+        const anyFocused = clients.some((c) => c.visibilityState === 'visible' && c.focused);
+        if (anyFocused) return;
+        return self.registration.showNotification(
+          title,
+          buildNotificationOptions(body, tag, true)
+        );
+      });
+    }, delayMs);
+    return;
+  }
+
+  if (data.type === 'SHOW_DEVICE_NOTIFICATION') {
+    const title = typeof data.title === 'string' ? data.title : 'تذكير بقراءة القرآن';
+    const body = typeof data.body === 'string' ? data.body : '';
+    const tag = typeof data.tag === 'string' ? data.tag : 'rattil-reminder';
+    event.waitUntil(
+      Promise.all([
+        self.registration.showNotification(
+          title,
+          buildNotificationOptions(body, tag, true)
+        ),
+        notifyClientsToPlaySound(),
+      ])
+    );
+  }
+});
