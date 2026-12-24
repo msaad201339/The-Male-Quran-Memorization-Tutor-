@@ -48,8 +48,30 @@ async function ensureIndexedAyahs(): Promise<IndexedAyahTokens[]> {
   }
 }
 
+export async function preloadQuranLocatorIndex(): Promise<void> {
+  await ensureIndexedAyahs();
+}
+
 const ISTIADHAH_SKIP = new Set(['اعوذ', 'بالله', 'من', 'الشيطان', 'الرجيم']);
 const BISMILLAH_SKIP = new Set(['بسم', 'الله', 'الرحمن', 'الرحيم']);
+
+export function trimOpeningRecitationTokens(rawSpoken: string[]): string[] {
+  if (rawSpoken.length === 0) return [];
+  let start = 0;
+  while (start < rawSpoken.length - 2 && ISTIADHAH_SKIP.has(normalizeArabic(rawSpoken[start]))) {
+    start += 1;
+  }
+  const rest = rawSpoken.slice(start);
+  if (
+    rest.length >= 6 &&
+    normalizeArabic(rest[0]) === 'بسم' &&
+    normalizeArabic(rest[1]) === 'الله' &&
+    BISMILLAH_SKIP.has(normalizeArabic(rest[2]))
+  ) {
+    return rest.slice(4);
+  }
+  return rest;
+}
 
 /**
  * Locate the exact Quran ayah & Mushaf page being recited from 2–8 spoken Arabic words.
@@ -58,18 +80,9 @@ export async function locateRecitedAyah(spokenText: string): Promise<LocatedAyah
   const rawSpoken = tokenizeArabicWords(spokenText);
   if (rawSpoken.length < 2) return null;
 
-  let normSpoken = rawSpoken.map((t) => normalizeArabic(t)).filter(Boolean);
-  // Trim leading Isti'adhah unless the user literally wants a verse starting with it
-  while (normSpoken.length > 2 && ISTIADHAH_SKIP.has(normSpoken[0])) {
-    normSpoken = normSpoken.slice(1);
-  }
-  // If more words remain after a leading Bismillah, skip Bismillah so Surahs 2..114 resolve accurately
-  const hasBismillahPrefix =
-    normSpoken.length >= 6 &&
-    normSpoken[0] === 'بسم' &&
-    normSpoken[1] === 'الله' &&
-    BISMILLAH_SKIP.has(normSpoken[2]);
-  const query = hasBismillahPrefix ? normSpoken.slice(4, 10) : normSpoken.slice(0, 7);
+  const trimmedRaw = trimOpeningRecitationTokens(rawSpoken);
+  const normSpoken = trimmedRaw.map((t) => normalizeArabic(t)).filter(Boolean);
+  const query = normSpoken.slice(0, 7);
   if (query.length < 2) return null;
 
   const list = await ensureIndexedAyahs();

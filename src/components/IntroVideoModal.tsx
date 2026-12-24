@@ -34,6 +34,9 @@ import promoReflectionNight from '../assets/images/promo_reflection_night_179801
 export const INTRO_VIDEO_SEEN_KEY = 'rattil_intro_seen_v1';
 export const INTRO_HIDE_ON_OPEN_KEY = 'rattil_intro_hide_on_open_v2';
 
+const PROMO_VIDEO_SRC = '/assets/aistudio/WhatsApp_Video_2026-12-23_at_3.43.46_PM_ff6ae397.mp4';
+const INSTALL_VIDEO_SRC = '/intro.mp4';
+
 export function markIntroVideoSeen(): void {
   try {
     localStorage.setItem(INTRO_VIDEO_SEEN_KEY, '1');
@@ -91,7 +94,6 @@ interface PromoScene {
   bgAlt: string;
   kbVariant: 'a' | 'b';
   highlights: string[];
-  accentMetric?: string;
 }
 
 const PROMO_SCENES: PromoScene[] = [
@@ -145,14 +147,14 @@ const PROMO_SCENES: PromoScene[] = [
     eyebrow: 'اختبر حفظك بثقة على صفحة فارغة',
     title: 'تسميع حي بالصوت والكتابة وإخفاء الكلمات',
     subtitle:
-      'انطق الآيات لتظهر الكلمات تباعًا في مواضعها الأصلية مع تمييز الصحيح والخطأ والمتجاوز، أو استخدم أوضاع الإخفاء التتابعي والفراغات والتسجيل الصوتي الكامل.',
+      'انطق الآيات لتنتقل الصفحة تلقائياً إلى موضعك وتظهر الكلمات تباعاً في مواضعها الأصلية مع تمييز الصحيح والخطأ والمتجاوز، وإمكانية تحديد بداية التسميع أو استخدام الإخفاء والفراغات.',
     durationSec: 10,
     bgImage: promoTasmiSanctuary,
     bgAlt: 'قاعة قراءة إسلامية مطمئنة مهيأة للتركيز والحفظ',
     kbVariant: 'b',
     highlights: [
-      'صفحة فارغة بالتسميع الصوتي الحي',
-      'إخفاء تتابعي آية بآية',
+      'تسميع حر ينتقل للموضع فوراً',
+      'تحديد بداية التسميع اختيارياً',
       'فراغات وكشف الكلمة باللمس',
       'تسميع كتابي وتسجيل كامل',
     ],
@@ -163,32 +165,32 @@ const PROMO_SCENES: PromoScene[] = [
     eyebrow: 'أقوى أداة لتثبيت الحفظ ومنع اللبس',
     title: 'مصحف المتشابهات وخريطة الربط الشاملة',
     subtitle:
-      'يلوّن مصحف المتشابهات العبارات المتكررة فقط ويعرض جميع مواضعها في القرآن بلمسة أو تمرير؛ وتقدّم خريطة الربط ربطًا منظمًا للسور والصفحات قابلًا للتصدير بصيغتي Word و PDF.',
+      'يلوّن مصحف المتشابهات العبارات المتكررة فقط ويعرض جميع مواضعها مع إبرازها فوراً دون تغطيتها؛ وتقدّم خريطة الربط ربطاً منظماً للسور والصفحات قابلًا للتصدير بصيغتي Word و PDF.',
     durationSec: 9,
     bgImage: promoTafsirLibrary,
     bgAlt: 'مجلدات علمية فاخرة بجلد أخضر زمردي وزخارف ذهبية على مكتب خشبي',
     kbVariant: 'a',
     highlights: [
-      'الانتقال المباشر للمواضع المتشابهة',
+      'إبراز الكلمات المتشابهة عند الانتقال',
       'خرائط ربط لجميع السور (١١٤)',
       'تصدير خريطة الربط (Word / PDF)',
     ],
   },
   {
     id: 'tafsir',
-    chapterLabel: 'التفاسير الأربعة',
-    eyebrow: 'فهم أصيل من أمهات كتب التفسير',
-    title: 'أربعة تفاسير معتمدة وتعمل بدون اتصال',
+    chapterLabel: 'التفاسير والمشاركة',
+    eyebrow: 'فهم أصيل ومشاركة مرنة للآيات',
+    title: 'أربعة تفاسير معتمدة ومشاركة آية أو أكثر',
     subtitle:
-      'بمجرد لمس أي آية افتح التفسير الميسّر أو السعدي أو الطبري أو القرطبي، مع المعنى الإجمالي والقصة والمفردات وبطاقات المشاركة والنسخ الموثق بالرسم العثماني.',
+      'افتح التفسير الميسّر أو السعدي أو الطبري أو القرطبي دون اتصال، وشارك آية واحدة أو عدة آيات متتالية مع التفسير أو بدونه كصورة أو ملف Word أو نص موثّق.',
     durationSec: 9,
     bgImage: promoTafsirLibrary,
     bgAlt: 'مكتبة تفسير إسلامية كلاسيكية بإضاءة دافئة هادئة',
     kbVariant: 'b',
     highlights: [
-      'التفسير الميسّر · تفسير السعدي',
-      'تفسير الطبري · تفسير القرطبي',
-      'تحميل محلي للعمل بدون إنترنت',
+      'التفسير الميسّر · السعدي · الطبري · القرطبي',
+      'مشاركة آية أو أكثر',
+      'مع التفسير أو بدونه',
     ],
   },
   {
@@ -197,7 +199,7 @@ const PROMO_SCENES: PromoScene[] = [
     eyebrow: 'صوت الشيخ المفضل وسرعة الوصول لكل موضع',
     title: 'تلاوة متقنة بتكرار ذكي وفهارس شاملة',
     subtitle:
-      'اختر القارئ المفضل وتحكّم بست سرعات للتلاوة مع تكرار الآيات والتقليب التلقائي للصفحات، وانتقل فورًا عبر فهارس السور والأجزاء والركوعات والصفحات والبحث العثماني.',
+      'اختر القارئ المفضل وتحكّم بست سرعات للتلاوة مع تكرار الآيات والتقليب التلقائي للصفحات، وانتقل فوراً عبر فهارس السور والأجزاء والركوعات والصفحات والبحث العثماني.',
     durationSec: 8,
     bgImage: promoReflectionNight,
     bgAlt: 'فناء مسجد هادئ ليلًا يتوسطه فانوس نحاسي متوهج بأقواس زمردية',
@@ -281,17 +283,22 @@ export function IntroVideoModal({
   onClose,
   initialTab = 'intro',
 }: IntroVideoModalProps) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const promoVideoRef = useRef<HTMLVideoElement | null>(null);
+  const installVideoRef = useRef<HTMLVideoElement | null>(null);
   const [activeTab, setActiveTab] = useState<VideoTabId>(initialTab);
-  const [useClassicMp4, setUseClassicMp4] = useState(false);
-  const [videoError, setVideoError] = useState(false);
+  // Default to the newly uploaded narrated promo video; user can switch to interactive storyboard anytime
+  const [useInteractiveReel, setUseInteractiveReel] = useState(false);
+  const [promoVideoError, setPromoVideoError] = useState(false);
+  const [installVideoError, setInstallVideoError] = useState(false);
+  const [promoMuted, setPromoMuted] = useState(false);
+  const [installMuted, setInstallMuted] = useState(false);
   const [hideOnOpen, setHideOnOpen] = useState<boolean>(() => !shouldAutoShowIntroVideos());
 
   // Interactive Storyboard Reel state
   const [sceneIdx, setSceneIdx] = useState(0);
-  const [sceneProgress, setSceneProgress] = useState(0); // 0..1 within current scene
+  const [sceneProgress, setSceneProgress] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
-  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [reelSoundEnabled, setReelSoundEnabled] = useState(false);
 
   const sceneStartOffsets = useMemo(() => {
     const offsets: number[] = [];
@@ -311,27 +318,28 @@ export function IntroVideoModal({
       const clamped = Math.max(0, Math.min(PROMO_SCENES.length - 1, nextIdx));
       setSceneIdx(clamped);
       setSceneProgress(0);
-      if (playAudioCue && soundEnabled) {
+      if (playAudioCue && reelSoundEnabled) {
         playPageFlipSound(clamped >= sceneIdx ? 'next' : 'prev');
       }
     },
-    [sceneIdx, soundEnabled]
+    [sceneIdx, reelSoundEnabled]
   );
 
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab);
-    setUseClassicMp4(false);
-    setVideoError(false);
+    setUseInteractiveReel(false);
+    setPromoVideoError(false);
+    setInstallVideoError(false);
     setSceneIdx(0);
     setSceneProgress(0);
     setIsPlaying(true);
     setHideOnOpen(!shouldAutoShowIntroVideos());
   }, [open, initialTab]);
 
-  // Smooth storyboard playback timer using requestAnimationFrame
+  // Smooth storyboard playback timer when interactive reel mode is active
   useEffect(() => {
-    if (!open || activeTab !== 'intro' || useClassicMp4 || !isPlaying) return;
+    if (!open || activeTab !== 'intro' || !useInteractiveReel || !isPlaying) return;
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -347,7 +355,7 @@ export function IntroVideoModal({
         const next = prev + dtSec / currentScene.durationSec;
         if (next >= 1) {
           if (sceneIdx < PROMO_SCENES.length - 1) {
-            if (soundEnabled) playPageFlipSound('next');
+            if (reelSoundEnabled) playPageFlipSound('next');
             setSceneIdx((i) => Math.min(PROMO_SCENES.length - 1, i + 1));
             return 0;
           }
@@ -361,15 +369,14 @@ export function IntroVideoModal({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [open, activeTab, useClassicMp4, isPlaying, sceneIdx, currentScene.durationSec, soundEnabled]);
+  }, [open, activeTab, useInteractiveReel, isPlaying, sceneIdx, currentScene.durationSec, reelSoundEnabled]);
 
-  // Keyboard shortcuts
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         onClose();
-      } else if (activeTab === 'intro' && !useClassicMp4) {
+      } else if (activeTab === 'intro' && useInteractiveReel) {
         if (ev.key === ' ' && document.activeElement?.tagName !== 'BUTTON') {
           ev.preventDefault();
           setIsPlaying((p) => !p);
@@ -382,7 +389,7 @@ export function IntroVideoModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose, activeTab, useClassicMp4, sceneIdx, goToScene]);
+  }, [open, onClose, activeTab, useInteractiveReel, sceneIdx, goToScene]);
 
   if (!open) return null;
 
@@ -392,44 +399,41 @@ export function IntroVideoModal({
   function switchTab(nextId: VideoTabId) {
     if (nextId === activeTab) return;
     setActiveTab(nextId);
-    setVideoError(false);
-    if (nextId !== 'intro') {
+    setPromoVideoError(false);
+    setInstallVideoError(false);
+    if (nextId === 'intro') {
+      installVideoRef.current?.pause();
+      if (useInteractiveReel) setIsPlaying(true);
+    } else if (nextId === 'install') {
       setIsPlaying(false);
-      videoRef.current?.pause();
-    } else if (!useClassicMp4) {
-      setIsPlaying(true);
+      promoVideoRef.current?.pause();
+    } else {
+      setIsPlaying(false);
+      promoVideoRef.current?.pause();
+      installVideoRef.current?.pause();
     }
   }
 
-  function handleReplay() {
-    if (useClassicMp4) {
-      const v = videoRef.current;
-      if (!v) return;
-      setVideoError(false);
-      v.currentTime = 0;
-      void v.play().catch(() => undefined);
-      return;
-    }
-    setSceneIdx(0);
-    setSceneProgress(0);
-    setIsPlaying(true);
-    if (soundEnabled) playPageFlipSound('prev');
+  function handleReplayVideo(target: 'promo' | 'install') {
+    const ref = target === 'promo' ? promoVideoRef.current : installVideoRef.current;
+    if (!ref) return;
+    if (target === 'promo') setPromoVideoError(false);
+    else setInstallVideoError(false);
+    ref.currentTime = 0;
+    void ref.play().catch(() => undefined);
   }
 
-  function handleToggleSound() {
-    if (useClassicMp4) {
-      const v = videoRef.current;
-      const next = !soundEnabled;
-      setSoundEnabled(next);
-      if (v) {
-        v.muted = !next;
-        if (next && v.paused) void v.play().catch(() => undefined);
+  function handleToggleVideoMute(target: 'promo' | 'install') {
+    const ref = target === 'promo' ? promoVideoRef.current : installVideoRef.current;
+    const nextMuted = target === 'promo' ? !promoMuted : !installMuted;
+    if (target === 'promo') setPromoMuted(nextMuted);
+    else setInstallMuted(nextMuted);
+    if (ref) {
+      ref.muted = nextMuted;
+      if (!nextMuted && ref.paused) {
+        void ref.play().catch(() => undefined);
       }
-      return;
     }
-    const next = !soundEnabled;
-    setSoundEnabled(next);
-    if (next) playPageFlipSound('next');
   }
 
   function handleStartTour() {
@@ -460,47 +464,31 @@ export function IntroVideoModal({
           >
             <div className="relative w-full aspect-[1.45/1] rounded-[6px] bg-[#163C2E] p-[5px] shadow-[0_18px_40px_rgba(0,0,0,0.45)] border border-[#C7AE73]/45">
               <div className="relative w-full h-full grid grid-cols-2 rounded-[3px] overflow-hidden bg-[#FBF4E1]">
-                {/* Right page */}
                 <div className="relative p-2.5 flex flex-col justify-between bg-gradient-to-l from-[#EDE2C6] via-[#FBF4E1] to-[#F7EED6]">
                   <div className="h-[5px] w-full rounded-[2px] bg-[#d9e8e2] border border-[#b09152]/60" />
                   <div className="space-y-[4px]">
                     {[88, 94, 82, 96, 90, 74].map((w, i) => (
-                      <div
-                        key={i}
-                        className="h-[2.5px] rounded-full bg-[#1C2A24]/65 mr-0 ml-auto"
-                        style={{ width: `${w}%` }}
-                      />
+                      <div key={i} className="h-[2.5px] rounded-full bg-[#1C2A24]/65 mr-0 ml-auto" style={{ width: `${w}%` }} />
                     ))}
                   </div>
                   <div className="h-[3px] w-4 rounded-full bg-[#B88E3B]/70 mx-auto" />
                 </div>
-                {/* Left page */}
                 <div className="relative p-2.5 flex flex-col justify-between bg-gradient-to-r from-[#EDE2C6] via-[#FBF4E1] to-[#F7EED6]">
                   <div className="space-y-[4px]">
                     {[92, 85, 96, 80, 94, 88, 66].map((w, i) => (
-                      <div
-                        key={i}
-                        className="h-[2.5px] rounded-full bg-[#1C2A24]/65 mr-0 ml-auto"
-                        style={{ width: `${w}%` }}
-                      />
+                      <div key={i} className="h-[2.5px] rounded-full bg-[#1C2A24]/65 mr-0 ml-auto" style={{ width: `${w}%` }} />
                     ))}
                   </div>
                   <div className="h-[3px] w-4 rounded-full bg-[#B88E3B]/70 mx-auto" />
                 </div>
-                {/* Center stitched spine */}
                 <div className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 w-[2px] bg-black/25 flex flex-col justify-evenly items-center">
                   <span className="w-[1px] h-2 bg-[#FBF4E1]/75" />
                   <span className="w-[1px] h-2 bg-[#FBF4E1]/75" />
                   <span className="w-[1px] h-2 bg-[#FBF4E1]/75" />
                 </div>
-                {/* Animated turning leaf hinged strictly at center spine */}
                 <div className="promo-mini-leaf-turn pointer-events-none absolute inset-y-0 right-1/2 w-1/2 bg-gradient-to-l from-[#EDE0BE] via-[#FFFDF6] to-[#F4E9CC] border-l border-[#C7AE73]/40 shadow-md p-2.5 flex flex-col justify-evenly">
                   {[86, 92, 78, 94, 84].map((w, i) => (
-                    <div
-                      key={i}
-                      className="h-[2px] rounded-full bg-[#1C5A3C]/55 mr-0 ml-auto"
-                      style={{ width: `${w}%` }}
-                    />
+                    <div key={i} className="h-[2px] rounded-full bg-[#1C5A3C]/55 mr-0 ml-auto" style={{ width: `${w}%` }} />
                   ))}
                 </div>
               </div>
@@ -546,10 +534,7 @@ export function IntroVideoModal({
                 <span
                   key={idx}
                   className="promo-wave-bar w-1 rounded-full bg-[#7FD1A6]"
-                  style={{
-                    height: idx % 2 === 0 ? '26px' : '18px',
-                    animationDelay: `${idx * 0.14}s`,
-                  }}
+                  style={{ height: idx % 2 === 0 ? '26px' : '18px', animationDelay: `${idx * 0.14}s` }}
                 />
               ))}
             </div>
@@ -560,9 +545,7 @@ export function IntroVideoModal({
                 <span className="inline-block w-9 border-b border-dashed border-[#C7AE73]/75 mx-1 align-middle" />
                 <span className="text-[#E8C57B] text-sm">﴿٢﴾</span>
               </p>
-              <p className="text-[11px] text-[#B9CEC3]">
-                تظهر الكلمة فور نطقها مع حفظ موضعها
-              </p>
+              <p className="text-[11px] text-[#B9CEC3]">تظهر الكلمة فور نطقها مع حفظ موضعها</p>
             </div>
           </div>
         );
@@ -684,8 +667,8 @@ export function IntroVideoModal({
                 {isReferencesTab
                   ? 'جميع المراجع والكتب العلمية وكتب الحديث المعتمدة داخل التطبيق'
                   : isInstallTab
-                  ? 'خطوات تثبيت تطبيق رَتّل على الجوال والكمبيوتر من المتصفح مباشرة'
-                  : 'استعراض شامل لجميع مميزات المصحف والتسميع والمتشابهات والتفسير'}
+                  ? 'فيديو شرح التثبيت الصوتي مع خطوات التثبيت على الجوال والكمبيوتر'
+                  : 'فيديو التعريف الكامل بجميع مميزات المصحف والتسميع والمتشابهات والتفسير'}
               </p>
             </div>
           </div>
@@ -724,7 +707,7 @@ export function IntroVideoModal({
               }`}
             >
               <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>تثبيت التطبيق</span>
+              <span>طريقة التثبيت</span>
             </button>
             <button
               type="button"
@@ -743,23 +726,115 @@ export function IntroVideoModal({
 
         {/* Body */}
         {isInstallTab ? (
-          <div className="overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-3.5">
-            {INSTALL_PLATFORMS.map((plat) => (
-              <section
-                key={plat.id}
-                className="rounded-xl bg-[var(--bg-subtle)]/75 border border-[var(--border-hairline)] p-4 space-y-2"
-              >
-                <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-[#1C5A3C] dark:text-[#7FD1A6]">
-                  <Smartphone className="w-4 h-4 shrink-0" />
-                  <h3>{plat.title}</h3>
+          <div className="overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
+            {/* Restored Voice-Guided Install Video */}
+            <div className="space-y-2.5">
+              <div className="relative rounded-2xl overflow-hidden bg-[#06241B] border border-[#B88E3B]/35 aspect-video shadow-sm">
+                {installVideoError ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-[#FBF4E1] space-y-2">
+                    <img
+                      src="/og-image.png"
+                      alt="شرح تثبيت تطبيق رَتّل"
+                      referrerPolicy="no-referrer"
+                      className="max-h-36 rounded-lg object-contain opacity-90"
+                    />
+                    <p className="text-xs opacity-85">
+                      تعذر تشغيل فيديو طريقة التثبيت حالياً. يمكنك تحميله مباشرة أو اتباع الخطوات أدناه.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <video
+                      ref={installVideoRef}
+                      src={INSTALL_VIDEO_SRC}
+                      poster="/og-image.png"
+                      controls
+                      muted={installMuted}
+                      playsInline
+                      preload="metadata"
+                      onVolumeChange={(e) =>
+                        setInstallMuted(e.currentTarget.muted || e.currentTarget.volume === 0)
+                      }
+                      onError={() => setInstallVideoError(true)}
+                      className="w-full h-full object-contain bg-[#06241B]"
+                    >
+                      متصفحك لا يدعم تشغيل الفيديو.
+                    </video>
+                    {installMuted && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleVideoMute('install')}
+                        className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 text-white text-xs font-bold shadow-md backdrop-blur-sm transition-colors"
+                      >
+                        <Volume2 className="w-4 h-4 text-[#7FD1A6]" />
+                        <span>تشغيل الصوت</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                  فيديو شرح طريقة التثبيت بالصوت والخطوات
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleReplayVideo('install')}
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>إعادة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleVideoMute('install')}
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--bg-subtle)]"
+                  >
+                    {installMuted ? (
+                      <>
+                        <VolumeX className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                        <span>تشغيل الصوت</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                        <span>كتم</span>
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={INSTALL_VIDEO_SRC}
+                    download="rattil-install-guide.mp4"
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl border border-[#1C5A3C]/40 bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-xs font-semibold hover:opacity-90"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تحميل الفيديو</span>
+                  </a>
                 </div>
-                <ol className="list-decimal list-inside space-y-1.5 text-xs text-[var(--ink-secondary)] leading-relaxed">
-                  {plat.steps.map((step, idx) => (
-                    <li key={idx}>{step}</li>
-                  ))}
-                </ol>
-              </section>
-            ))}
+              </div>
+            </div>
+
+            {/* Written Platform Steps */}
+            <div className="space-y-3">
+              {INSTALL_PLATFORMS.map((plat) => (
+                <section
+                  key={plat.id}
+                  className="rounded-xl bg-[var(--bg-subtle)]/75 border border-[var(--border-hairline)] p-4 space-y-2"
+                >
+                  <div className="flex items-center gap-2 font-bold text-xs sm:text-sm text-[#1C5A3C] dark:text-[#7FD1A6]">
+                    <Smartphone className="w-4 h-4 shrink-0" />
+                    <h3>{plat.title}</h3>
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1.5 text-xs text-[var(--ink-secondary)] leading-relaxed">
+                    {plat.steps.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                </section>
+              ))}
+            </div>
           </div>
         ) : isReferencesTab ? (
           <div className="overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
@@ -815,10 +890,10 @@ export function IntroVideoModal({
           </div>
         ) : (
           <div className="overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3.5">
-            {useClassicMp4 ? (
-              /* Classic downloadable MP4 player */
-              <div className="relative rounded-xl overflow-hidden bg-[#06241B] border border-[var(--border-hairline)] aspect-video shadow-sm">
-                {videoError ? (
+            {!useInteractiveReel ? (
+              /* Primary Uploaded Narrated Promo Video */
+              <div className="relative rounded-2xl overflow-hidden bg-[#06241B] border border-[#B88E3B]/35 aspect-video shadow-lg">
+                {promoVideoError ? (
                   <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-[#FBF4E1] space-y-2">
                     <img
                       src="/og-image.png"
@@ -827,36 +902,47 @@ export function IntroVideoModal({
                       className="max-h-36 rounded-lg object-contain opacity-90"
                     />
                     <p className="text-xs opacity-85">
-                      تعذر تشغيل ملف الفيديو حالياً. يمكنك العودة للعرض التفاعلي أو تحميل الملف مباشرة.
+                      تعذر تشغيل الفيديو حالياً. يمكنك التبديل للعرض التفاعلي أو تحميل الملف مباشرة.
                     </p>
                   </div>
                 ) : (
-                  <video
-                    ref={videoRef}
-                    src="/intro.mp4"
-                    poster="/og-image.png"
-                    controls
-                    autoPlay
-                    muted={!soundEnabled}
-                    playsInline
-                    preload="metadata"
-                    onVolumeChange={(e) =>
-                      setSoundEnabled(!(e.currentTarget.muted || e.currentTarget.volume === 0))
-                    }
-                    onError={() => setVideoError(true)}
-                    className="w-full h-full object-contain bg-[#06241B]"
-                  >
-                    متصفحك لا يدعم تشغيل الفيديو.
-                  </video>
+                  <>
+                    <video
+                      ref={promoVideoRef}
+                      src={PROMO_VIDEO_SRC}
+                      poster="/og-image.png"
+                      controls
+                      autoPlay
+                      muted={promoMuted}
+                      playsInline
+                      preload="metadata"
+                      onVolumeChange={(e) =>
+                        setPromoMuted(e.currentTarget.muted || e.currentTarget.volume === 0)
+                      }
+                      onError={() => setPromoVideoError(true)}
+                      className="w-full h-full object-contain bg-[#06241B]"
+                    >
+                      متصفحك لا يدعم تشغيل الفيديو.
+                    </video>
+                    {promoMuted && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleVideoMute('promo')}
+                        className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 text-white text-xs font-bold shadow-md backdrop-blur-sm transition-colors"
+                      >
+                        <Volume2 className="w-4 h-4 text-[#7FD1A6]" />
+                        <span>تشغيل الصوت</span>
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
             ) : (
-              /* Redesigned Cinematic Interactive Promo Reel */
+              /* Interactive 8-Scene Storyboard Reel */
               <div
                 onClick={() => setIsPlaying((p) => !p)}
                 className="relative rounded-2xl overflow-hidden bg-[#06231A] border border-[#B88E3B]/35 aspect-[16/11] sm:aspect-video shadow-lg cursor-pointer select-none"
               >
-                {/* Full-bleed background photograph with subtle Ken Burns camera drift */}
                 <img
                   key={`bg-${currentScene.id}`}
                   src={currentScene.bgImage}
@@ -865,12 +951,8 @@ export function IntroVideoModal({
                   className={`absolute inset-0 w-full h-full object-cover ${
                     currentScene.kbVariant === 'a' ? 'promo-kb-a' : 'promo-kb-b'
                   }`}
-                  style={{
-                    animationPlayState: isPlaying ? 'running' : 'paused',
-                  }}
+                  style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
                 />
-
-                {/* Measured high-contrast editorial scrim */}
                 <div
                   aria-hidden="true"
                   className="absolute inset-0"
@@ -884,7 +966,6 @@ export function IntroVideoModal({
                   className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#04150F]/92 via-[#04150F]/45 to-transparent"
                 />
 
-                {/* Top minimal story progress bars */}
                 <div className="absolute top-3 inset-x-4 sm:inset-x-6 flex items-center gap-1.5 z-20">
                   {PROMO_SCENES.map((s, idx) => {
                     const fillScale =
@@ -902,21 +983,17 @@ export function IntroVideoModal({
                       >
                         <span
                           className="absolute inset-y-0 right-0 w-full bg-[#E8C57B] origin-right"
-                          style={{
-                            transform: `scaleX(${fillScale})`,
-                          }}
+                          style={{ transform: `scaleX(${fillScale})` }}
                         />
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Scene Content */}
                 <div
                   key={`content-${currentScene.id}`}
                   className="promo-scene-enter relative z-10 h-full px-5 sm:px-8 pt-10 pb-12 flex items-center justify-between gap-6"
                 >
-                  {/* Editorial Copy Column */}
                   <div className="flex-1 min-w-0 max-w-xl space-y-2.5 sm:space-y-3 text-[#FFFDF6]">
                     <div className="flex items-center gap-2 text-[11px] sm:text-xs font-medium text-[#E8C57B] tracking-wide">
                       <span className="font-mono-num">
@@ -925,16 +1002,12 @@ export function IntroVideoModal({
                       <span aria-hidden="true">·</span>
                       <span>{currentScene.eyebrow}</span>
                     </div>
-
                     <h3 className="text-xl sm:text-3xl font-bold leading-snug text-balance text-white">
                       {currentScene.title}
                     </h3>
-
                     <p className="text-xs sm:text-sm text-[#DDE7E1] leading-relaxed line-clamp-3 sm:line-clamp-none">
                       {currentScene.subtitle}
                     </p>
-
-                    {/* Clean unboxed metadata highlights separated by middots (Zero-Pill discipline) */}
                     <div className="pt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs text-[#C9DFD2]">
                       {currentScene.highlights.map((item, i) => (
                         <span key={item} className="inline-flex items-center gap-2">
@@ -947,37 +1020,10 @@ export function IntroVideoModal({
                         </span>
                       ))}
                     </div>
-
-                    {/* Finale inline actions */}
-                    {sceneIdx === PROMO_SCENES.length - 1 && (
-                      <div
-                        className="pt-2 flex flex-wrap items-center gap-2.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={handleStartTour}
-                          className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-[#E8C57B] text-[#08241B] text-xs font-bold hover:bg-[#F0D28E] transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <Compass className="w-3.5 h-3.5 shrink-0" />
-                          <span>ابدأ الجولة التفاعلية</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={onClose}
-                          className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl border border-white/30 bg-white/10 text-white text-xs font-bold hover:bg-white/20 transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <span>دخول للمصحف</span>
-                        </button>
-                      </div>
-                    )}
                   </div>
-
-                  {/* Secondary Bespoke Visual Showcase Panel */}
                   {renderSceneVisualLayer(currentScene)}
                 </div>
 
-                {/* Subtle Bottom Stage Transport Bar */}
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="absolute inset-x-0 bottom-0 z-20 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-2 text-white"
@@ -989,11 +1035,7 @@ export function IntroVideoModal({
                       aria-label={isPlaying ? 'إيقاف العرض مؤقتاً' : 'تشغيل العرض'}
                       className="w-8 h-8 rounded-lg bg-white/14 hover:bg-white/24 flex items-center justify-center transition-colors"
                     >
-                      {isPlaying ? (
-                        <Pause className="w-4 h-4" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-current" />
-                      )}
+                      {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}
                     </button>
                     <button
                       type="button"
@@ -1021,11 +1063,14 @@ export function IntroVideoModal({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={handleToggleSound}
-                      aria-label={soundEnabled ? 'كتم صوت تقليب الورق' : 'تفعيل صوت تقليب الورق'}
+                      onClick={() => {
+                        const next = !reelSoundEnabled;
+                        setReelSoundEnabled(next);
+                        if (next) playPageFlipSound('next');
+                      }}
                       className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/12 hover:bg-white/22 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
                     >
-                      {soundEnabled ? (
+                      {reelSoundEnabled ? (
                         <>
                           <Volume2 className="w-3.5 h-3.5 text-[#7FD1A6]" />
                           <span className="hidden sm:inline">صوت الورق</span>
@@ -1039,7 +1084,11 @@ export function IntroVideoModal({
                     </button>
                     <button
                       type="button"
-                      onClick={handleReplay}
+                      onClick={() => {
+                        setSceneIdx(0);
+                        setSceneProgress(0);
+                        setIsPlaying(true);
+                      }}
                       aria-label="إعادة من البداية"
                       className="w-8 h-8 rounded-lg bg-white/12 hover:bg-white/22 flex items-center justify-center transition-colors"
                     >
@@ -1050,56 +1099,82 @@ export function IntroVideoModal({
               </div>
             )}
 
-            {/* Chapter Navigation Strip */}
-            {!useClassicMp4 && (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {PROMO_SCENES.map((s, idx) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        goToScene(idx, true);
-                        setIsPlaying(true);
-                      }}
-                      className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
-                        idx === sceneIdx
-                          ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
-                          : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:text-[var(--ink-primary)]'
-                      }`}
-                    >
-                      {toArabicDigits(idx + 1)}. {s.chapterLabel}
-                    </button>
-                  ))}
-                </div>
+            {/* Chapter Navigation Strip (interactive reel mode) */}
+            {useInteractiveReel && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PROMO_SCENES.map((s, idx) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => {
+                      goToScene(idx, true);
+                      setIsPlaying(true);
+                    }}
+                    className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                      idx === sceneIdx
+                        ? 'bg-[#1C5A3C] text-white border-[#1C5A3C]'
+                        : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-hairline)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {toArabicDigits(idx + 1)}. {s.chapterLabel}
+                  </button>
+                ))}
               </div>
             )}
 
             {/* Secondary Utility Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <div className="flex flex-wrap items-center gap-2">
+                {!useInteractiveReel ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleReplayVideo('promo')}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--bg-subtle)] whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>إعادة التشغيل</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleVideoMute('promo')}
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--bg-subtle)] whitespace-nowrap shrink-0"
+                    >
+                      {promoMuted ? (
+                        <>
+                          <VolumeX className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                          <span>تشغيل الصوت</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5 text-[#1C5A3C] dark:text-[#7FD1A6]" />
+                          <span>كتم الصوت</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={PROMO_VIDEO_SRC}
+                      download="rattil-promo-video.mp4"
+                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl border border-[#1C5A3C]/40 bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>تحميل الفيديو</span>
+                    </a>
+                  </>
+                ) : null}
+
                 <button
                   type="button"
                   onClick={() => {
-                    setUseClassicMp4((v) => !v);
-                    setVideoError(false);
+                    setUseInteractiveReel((v) => !v);
+                    setPromoVideoError(false);
                     setIsPlaying(true);
                   }}
                   className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs font-semibold hover:bg-[var(--bg-subtle)] whitespace-nowrap shrink-0"
                 >
                   <Film className="w-3.5 h-3.5 text-[#1C5A3C] dark:text-[#7FD1A6]" />
-                  <span>{useClassicMp4 ? 'العودة للعرض التفاعلي الجديد' : 'مشاهدة ملف MP4 الأصلي'}</span>
+                  <span>{useInteractiveReel ? 'العودة للفيديو الدعائي' : 'تصفح العرض التفاعلي'}</span>
                 </button>
-                {useClassicMp4 && (
-                  <a
-                    href="/intro.mp4"
-                    download="rattil-app-intro.mp4"
-                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl border border-[#1C5A3C]/40 bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] text-xs font-semibold hover:opacity-90 whitespace-nowrap shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>تحميل الفيديو</span>
-                  </a>
-                )}
               </div>
 
               <button

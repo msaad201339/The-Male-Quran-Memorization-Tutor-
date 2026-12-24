@@ -7,6 +7,11 @@ export interface VerifiedLocalAyah {
   text: string;
   page: number;
   juz: number;
+  /** Present when representing a consecutive multi-ayah range in the same surah. */
+  endAyah?: number;
+  ayahCount?: number;
+  surahTotalAyahs?: number;
+  ayahs?: VerifiedLocalAyah[];
 }
 
 interface RawLocalQuranFile {
@@ -36,6 +41,7 @@ export interface RukuEntry {
 
 interface IndexedLocalQuran {
   surahNames: Map<number, string>;
+  surahAyahCounts: Map<number, number>;
   ayahByKey: Map<string, VerifiedLocalAyah>;
   rukus: RukuEntry[];
 }
@@ -60,8 +66,10 @@ export async function loadVerifiedLocalQuran(): Promise<IndexedLocalQuran> {
     }
     const raw = (await resp.json()) as RawLocalQuranFile;
     const surahNames = new Map<number, string>();
+    const surahAyahCounts = new Map<number, number>();
     for (const s of raw.surahs || []) {
       surahNames.set(s.number, s.name);
+      surahAyahCounts.set(s.number, s.numberOfAyahs);
     }
     const ayahByKey = new Map<string, VerifiedLocalAyah>();
     const rukuMap = new Map<number, RukuEntry>();
@@ -103,7 +111,7 @@ export async function loadVerifiedLocalQuran(): Promise<IndexedLocalQuran> {
       }
     }
     const rukus = Array.from(rukuMap.values()).sort((a, b) => a.ruku - b.ruku);
-    const built = { surahNames, ayahByKey, rukus };
+    const built = { surahNames, surahAyahCounts, ayahByKey, rukus };
     localQuranSync = built;
     return built;
   })();
@@ -135,7 +143,42 @@ export async function getVerifiedAyahFromJson(
   if (!found) {
     throw new Error(`الآية (${surahNumber}:${ayahNumber}) غير موجودة في الملف المحلي المعتمد.`);
   }
-  return found;
+  return {
+    ...found,
+    surahTotalAyahs: store.surahAyahCounts.get(surahNumber),
+  };
+}
+
+export async function getVerifiedAyahRangeFromJson(
+  surahNumber: number,
+  startAyah: number,
+  endAyah: number
+): Promise<VerifiedLocalAyah> {
+  const store = await loadVerifiedLocalQuran();
+  const totalInSurah = store.surahAyahCounts.get(surahNumber) || startAyah;
+  const s = Math.max(1, Math.min(totalInSurah, startAyah));
+  const e = Math.max(s, Math.min(totalInSurah, endAyah));
+  if (e === s) {
+    return getVerifiedAyahFromJson(surahNumber, s);
+  }
+  const items: VerifiedLocalAyah[] = [];
+  for (let a = s; a <= e; a++) {
+    const found = store.ayahByKey.get(`${surahNumber}:${a}`);
+    if (found) items.push(found);
+  }
+  if (items.length === 0) {
+    throw new Error(`الآيات (${surahNumber}:${s}-${e}) غير موجودة في الملف المحلي المعتمد.`);
+  }
+  const first = items[0];
+  const combinedText = items.map((item) => `${item.text} ﴿${toArabicDigits(item.ayah)}﴾`).join(' ');
+  return {
+    ...first,
+    text: combinedText,
+    endAyah: items[items.length - 1].ayah,
+    ayahCount: items.length,
+    surahTotalAyahs: totalInSurah,
+    ayahs: items,
+  };
 }
 
 export function cleanSurahDisplayName(rawName: string): string {
@@ -144,7 +187,11 @@ export function cleanSurahDisplayName(rawName: string): string {
 
 export function formatVerifiedAyahCopyText(ayah: VerifiedLocalAyah): string {
   const cleanName = cleanSurahDisplayName(ayah.surahName);
-  return `﴿${ayah.text}﴾\n[سورة ${cleanName} — الآية ${toArabicDigits(ayah.ayah)}]`;
+  const isRange = Boolean(ayah.endAyah && ayah.endAyah > ayah.ayah);
+  const refLabel = isRange
+    ? `سورة ${cleanName} — الآيات ${toArabicDigits(ayah.ayah)}–${toArabicDigits(ayah.endAyah!)}`
+    : `سورة ${cleanName} — الآية ${toArabicDigits(ayah.ayah)}`;
+  return isRange ? `${ayah.text}\n[${refLabel}]` : `﴿${ayah.text}﴾\n[${refLabel}]`;
 }
 
 function wrapCanvasText(

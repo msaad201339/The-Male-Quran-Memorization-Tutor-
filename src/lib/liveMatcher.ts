@@ -2,7 +2,7 @@ import type { QcfPageData, QcfWord } from '../types/qcf';
 import type { TasmiLevel, TasmiPace } from '../types/quran';
 import { compareArabicWords, normalizeArabic, tokenizeArabicWords } from './arabic';
 
-export type LiveWordStatus = 'correct' | 'wrong' | 'skipped' | 'hinted';
+export type LiveWordStatus = 'correct' | 'wrong' | 'skipped' | 'hinted' | 'revealed';
 
 export interface LiveFeedback {
   status: 'correct' | 'wrong' | 'skipped' | 'hinted';
@@ -56,6 +56,30 @@ export function createInitialMatchState(): LiveMatchState {
   return {
     cursor: 0,
     wordStates: {},
+    correctCount: 0,
+    wrongCount: 0,
+    skippedCount: 0,
+    lastFeedback: null,
+    lastProcessedTokenCount: 0,
+    spokenTokensHistory: [],
+    finished: false,
+  };
+}
+
+/**
+ * Marks all page words strictly before `targetVerseKey` as neutrally `'revealed'`
+ * (visible in regular ink, ungraded) and places the Tasmi cursor at the first word of that verse.
+ */
+export function seedMatchStateAtVerse(words: QcfWord[], targetVerseKey: string): LiveMatchState {
+  const startIdx = words.findIndex((w) => w.verse_key === targetVerseKey);
+  if (startIdx <= 0) return createInitialMatchState();
+  const wordStates: Record<string, LiveWordStatus> = {};
+  for (let i = 0; i < startIdx; i++) {
+    wordStates[getQcfWordKey(words[i])] = 'revealed';
+  }
+  return {
+    cursor: startIdx,
+    wordStates,
     correctCount: 0,
     wrongCount: 0,
     skippedCount: 0,

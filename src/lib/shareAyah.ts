@@ -30,6 +30,9 @@ const IMAGE_MAX_EXPLANATION_CHARS = 1250;
 
 export function getShareAyahTitle(ayah: VerifiedLocalAyah): string {
   const cleanName = cleanSurahDisplayName(ayah.surahName);
+  if (ayah.endAyah && ayah.endAyah > ayah.ayah) {
+    return `سورة ${cleanName} — الآيات ${toArabicDigits(ayah.ayah)}–${toArabicDigits(ayah.endAyah)}`;
+  }
   return `سورة ${cleanName} — الآية ${toArabicDigits(ayah.ayah)}`;
 }
 
@@ -66,7 +69,9 @@ export function buildSafeShareFilename(
   ayah: VerifiedLocalAyah,
   ext: 'png' | 'docx'
 ): string {
-  return `al-muhaffiz-s${ayah.surah}-a${ayah.ayah}.${ext}`;
+  const rangePart =
+    ayah.endAyah && ayah.endAyah > ayah.ayah ? `${ayah.ayah}-${ayah.endAyah}` : `${ayah.ayah}`;
+  return `al-muhaffiz-s${ayah.surah}-a${rangePart}.${ext}`;
 }
 
 export function isExplanationAbridgedForImage(explanation: ShareExplanationPayload): boolean {
@@ -116,11 +121,11 @@ function wrapParagraphsForCanvas(
 
 /**
  * Generates a high-resolution Arabic RTL PNG card containing the verified ayah text
- * (deep emerald gold-framed header) and its explanation (crisp warm parchment panel).
+ * (single or multi-ayah range) with optional tafsir/explanation panel.
  */
 export async function generateAyahWithExplanationCardBlob(
   ayah: VerifiedLocalAyah,
-  explanation: ShareExplanationPayload
+  explanation: ShareExplanationPayload | null
 ): Promise<Blob | null> {
   if (typeof document === 'undefined') return null;
 
@@ -132,6 +137,10 @@ export async function generateAyahWithExplanationCardBlob(
     // Continue with available fonts
   }
 
+  const hasExp = Boolean(explanation?.body?.trim());
+  const isRange = Boolean(ayah.endAyah && ayah.endAyah > ayah.ayah);
+  const formattedAyahText = isRange ? ayah.text : `﴿ ${ayah.text} ﴾`;
+
   const width = 1200;
   const outerPad = 56;
   const innerPadX = 88;
@@ -139,16 +148,9 @@ export async function generateAyahWithExplanationCardBlob(
   const expMaxWidth = width - innerPadX * 2 - 20;
 
   const ayahLen = ayah.text.length;
-  const ayahFontSize = ayahLen > 450 ? 32 : ayahLen > 240 ? 38 : ayahLen > 120 ? 46 : 54;
-  const ayahLineHeight = Math.round(ayahFontSize * 1.9);
-
-  const { text: expTextRaw, truncated } = truncateForImageCard(
-    explanation.body,
-    IMAGE_MAX_EXPLANATION_CHARS
-  );
-  const expFontSize = expTextRaw.length > 750 ? 24 : expTextRaw.length > 350 ? 27 : 30;
-  const expLineHeight = Math.round(expFontSize * 1.85);
-  const paraGap = Math.round(expLineHeight * 0.45);
+  const ayahFontSize =
+    ayahLen > 1100 ? 28 : ayahLen > 750 ? 31 : ayahLen > 450 ? 34 : ayahLen > 240 ? 40 : ayahLen > 120 ? 46 : 54;
+  const ayahLineHeight = Math.round(ayahFontSize * 1.92);
 
   const measureCanvas = document.createElement('canvas');
   const mCtx = measureCanvas.getContext('2d');
@@ -156,26 +158,43 @@ export async function generateAyahWithExplanationCardBlob(
 
   mCtx.direction = 'rtl';
   mCtx.font = `${ayahFontSize}px "Amiri Quran", "Traditional Arabic", serif`;
-  const ayahLines = wrapParagraphsForCanvas(mCtx, `﴿ ${ayah.text} ﴾`, ayahMaxWidth).filter(
+  const ayahLines = wrapParagraphsForCanvas(mCtx, formattedAyahText, ayahMaxWidth).filter(
     (l) => l !== ''
   );
 
-  mCtx.font = `400 ${expFontSize}px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif`;
-  const expLines = wrapParagraphsForCanvas(mCtx, expTextRaw, expMaxWidth);
+  let expLines: string[] = [];
+  let expFontSize = 27;
+  let expLineHeight = Math.round(expFontSize * 1.85);
+  let paraGap = Math.round(expLineHeight * 0.45);
+  let truncated = false;
+  let noteLinesCount = 0;
+  let notesHeight = 0;
+  let expPanelHeight = 0;
+  const expTopPad = 76;
 
-  const expTextHeight = expLines.reduce((sum, l) => sum + (l === '' ? paraGap : expLineHeight), 0);
+  if (hasExp && explanation) {
+    const res = truncateForImageCard(explanation.body, IMAGE_MAX_EXPLANATION_CHARS);
+    truncated = res.truncated;
+    expFontSize = res.text.length > 750 ? 24 : res.text.length > 350 ? 27 : 30;
+    expLineHeight = Math.round(expFontSize * 1.85);
+    paraGap = Math.round(expLineHeight * 0.45);
+    mCtx.font = `400 ${expFontSize}px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif`;
+    expLines = wrapParagraphsForCanvas(mCtx, res.text, expMaxWidth);
+    const expTextHeight = expLines.reduce((sum, l) => sum + (l === '' ? paraGap : expLineHeight), 0);
+    noteLinesCount =
+      (truncated ? 1 : 0) + (explanation.source?.trim() ? 1 : 0) + (explanation.isGenerated ? 1 : 0);
+    notesHeight = noteLinesCount > 0 ? 26 + noteLinesCount * 32 : 0;
+    expPanelHeight = expTopPad + expTextHeight + notesHeight + 48;
+  }
 
   const headerTopArea = 104;
-  const ayahBlockHeight = headerTopArea + ayahLines.length * ayahLineHeight + 92;
-
-  const expTopPad = 76;
-  const noteLinesCount =
-    (truncated ? 1 : 0) + (explanation.source?.trim() ? 1 : 0) + (explanation.isGenerated ? 1 : 0);
-  const notesHeight = noteLinesCount > 0 ? 26 + noteLinesCount * 32 : 0;
-  const expPanelHeight = expTopPad + expTextHeight + notesHeight + 48;
+  const ayahBlockHeight = headerTopArea + ayahLines.length * ayahLineHeight + (hasExp ? 92 : 76);
   const footerHeight = 76;
 
-  const totalHeight = Math.min(3400, Math.max(760, outerPad + ayahBlockHeight + expPanelHeight + footerHeight + outerPad));
+  const totalHeight = Math.min(
+    3600,
+    Math.max(hasExp ? 760 : 620, outerPad + ayahBlockHeight + expPanelHeight + footerHeight + outerPad)
+  );
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -218,86 +237,90 @@ export async function generateAyahWithExplanationCardBlob(
   // Verified Quranic Verse text
   ctx.fillStyle = '#FBF4E1';
   ctx.font = `${ayahFontSize}px "Amiri Quran", "Traditional Arabic", serif`;
-  let ay = outerPad + headerTopArea + Math.round(ayahLineHeight * 0.56);
+  let ay = hasExp
+    ? outerPad + headerTopArea + Math.round(ayahLineHeight * 0.56)
+    : Math.round((totalHeight - ayahLines.length * ayahLineHeight) / 2 + ayahLineHeight * 0.38);
   for (const line of ayahLines) {
     ctx.fillText(line, width / 2, ay);
     ay += ayahLineHeight;
   }
 
-  // Warm parchment panel for explanation
-  const panelX = outerPad;
-  const panelY = outerPad + ayahBlockHeight;
-  const panelW = width - outerPad * 2;
-  const panelH = totalHeight - panelY - footerHeight - 28;
-  const radius = 22;
+  // Warm parchment panel for explanation (ONLY when includeTafsir / explanation is provided)
+  if (hasExp && explanation) {
+    const panelX = outerPad;
+    const panelY = outerPad + ayahBlockHeight;
+    const panelW = width - outerPad * 2;
+    const panelH = totalHeight - panelY - footerHeight - 28;
+    const radius = 22;
 
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(panelX + radius, panelY);
-  ctx.lineTo(panelX + panelW - radius, panelY);
-  ctx.quadraticCurveTo(panelX + panelW, panelY, panelX + panelW, panelY + radius);
-  ctx.lineTo(panelX + panelW, panelY + panelH - radius);
-  ctx.quadraticCurveTo(panelX + panelW, panelY + panelH, panelX + panelW - radius, panelY + panelH);
-  ctx.lineTo(panelX + radius, panelY + panelH);
-  ctx.quadraticCurveTo(panelX, panelY + panelH, panelX, panelY + panelH - radius);
-  ctx.lineTo(panelX, panelY + radius);
-  ctx.quadraticCurveTo(panelX, panelY, panelX + radius, panelY);
-  ctx.closePath();
-  ctx.fillStyle = '#FBF8F1';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.restore();
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(panelX + radius, panelY);
+    ctx.lineTo(panelX + panelW - radius, panelY);
+    ctx.quadraticCurveTo(panelX + panelW, panelY, panelX + panelW, panelY + radius);
+    ctx.lineTo(panelX + panelW, panelY + panelH - radius);
+    ctx.quadraticCurveTo(panelX + panelW, panelY + panelH, panelX + panelW - radius, panelY + panelH);
+    ctx.lineTo(panelX + radius, panelY + panelH);
+    ctx.quadraticCurveTo(panelX, panelY + panelH, panelX, panelY + panelH - radius);
+    ctx.lineTo(panelX, panelY + radius);
+    ctx.quadraticCurveTo(panelX, panelY, panelX + radius, panelY);
+    ctx.closePath();
+    ctx.fillStyle = '#FBF8F1';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(212, 175, 55, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
 
-  // Explanation label (right-aligned inside panel)
-  const rightEdge = panelX + panelW - 42;
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#0B4F4A';
-  ctx.font = '700 25px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif';
-  ctx.fillText(explanation.label, rightEdge, panelY + 42);
+    // Explanation label (right-aligned inside panel)
+    const rightEdge = panelX + panelW - 42;
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#0B4F4A';
+    ctx.font = '700 25px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif';
+    ctx.fillText(explanation.label, rightEdge, panelY + 42);
 
-  // Accent line under label
-  ctx.strokeStyle = 'rgba(11, 79, 74, 0.16)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(panelX + 42, panelY + 64);
-  ctx.lineTo(rightEdge, panelY + 64);
-  ctx.stroke();
+    // Accent line under label
+    ctx.strokeStyle = 'rgba(11, 79, 74, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(panelX + 42, panelY + 64);
+    ctx.lineTo(rightEdge, panelY + 64);
+    ctx.stroke();
 
-  // Explanation body lines
-  ctx.fillStyle = '#1B312E';
-  ctx.font = `400 ${expFontSize}px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif`;
-  let ey = panelY + expTopPad + Math.round(expLineHeight * 0.62);
-  const maxBodyY = panelY + panelH - notesHeight - 24;
-  for (const line of expLines) {
-    if (ey > maxBodyY) break;
-    if (line === '') {
-      ey += paraGap;
-      continue;
+    // Explanation body lines
+    ctx.fillStyle = '#1B312E';
+    ctx.font = `400 ${expFontSize}px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif`;
+    let ey = panelY + expTopPad + Math.round(expLineHeight * 0.62);
+    const maxBodyY = panelY + panelH - notesHeight - 24;
+    for (const line of expLines) {
+      if (ey > maxBodyY) break;
+      if (line === '') {
+        ey += paraGap;
+        continue;
+      }
+      ctx.fillText(line, rightEdge, ey);
+      ey += expLineHeight;
     }
-    ctx.fillText(line, rightEdge, ey);
-    ey += expLineHeight;
-  }
 
-  // Attribution / disclaimer inside bottom of parchment panel
-  let ny = panelY + panelH - 24 - (noteLinesCount - 1) * 30;
-  ctx.font = '500 18px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif';
-  if (truncated) {
-    ctx.fillStyle = '#8C5B12';
-    ctx.fillText('تكملة الشرح متاحة بالكامل عند المشاركة كملف وورد أو نص.', rightEdge, ny);
-    ny += 30;
-  }
-  if (explanation.source?.trim()) {
-    ctx.fillStyle = '#4A635F';
-    const src = explanation.source.trim();
-    const clipped = src.length > 90 ? `${src.slice(0, 90)}…` : src;
-    ctx.fillText(`المصدر: ${clipped}`, rightEdge, ny);
-    ny += 30;
-  }
-  if (explanation.isGenerated) {
-    ctx.fillStyle = '#8C5B12';
-    ctx.fillText(`تنبيه: ${AI_GENERATED_LABEL}`, rightEdge, ny);
+    // Attribution / disclaimer inside bottom of parchment panel
+    let ny = panelY + panelH - 24 - (noteLinesCount - 1) * 30;
+    ctx.font = '500 18px "Readex Pro", "Segoe UI", Tahoma, Arial, sans-serif';
+    if (truncated) {
+      ctx.fillStyle = '#8C5B12';
+      ctx.fillText('تكملة الشرح متاحة بالكامل عند المشاركة كملف وورد أو نص.', rightEdge, ny);
+      ny += 30;
+    }
+    if (explanation.source?.trim()) {
+      ctx.fillStyle = '#4A635F';
+      const src = explanation.source.trim();
+      const clipped = src.length > 90 ? `${src.slice(0, 90)}…` : src;
+      ctx.fillText(`المصدر: ${clipped}`, rightEdge, ny);
+      ny += 30;
+    }
+    if (explanation.isGenerated) {
+      ctx.fillStyle = '#8C5B12';
+      ctx.fillText(`تنبيه: ${AI_GENERATED_LABEL}`, rightEdge, ny);
+    }
   }
 
   // Footer
@@ -317,17 +340,21 @@ export async function generateAyahWithExplanationCardBlob(
 
 /**
  * Generates a real, RTL Arabic formatted Word (.docx) document containing
- * the verified Quranic verse and the complete explanation with attribution.
+ * one or more verified Quranic verses and an optional explanation with attribution.
  */
 export async function buildAyahWordDocumentBlob(
   ayah: VerifiedLocalAyah,
-  explanation: ShareExplanationPayload
+  explanation: ShareExplanationPayload | null
 ): Promise<Blob> {
-  const cleanName = cleanSurahDisplayName(ayah.surahName);
-  const expParagraphs = explanation.body
-    .split(/\n+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const isRange = Boolean(ayah.endAyah && ayah.endAyah > ayah.ayah);
+  const titleText = getShareAyahTitle(ayah);
+  const hasExp = Boolean(explanation?.body?.trim());
+  const expParagraphs = hasExp && explanation
+    ? explanation.body
+        .split(/\n+/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
 
   const children: Paragraph[] = [
     new Paragraph({
@@ -351,7 +378,7 @@ export async function buildAyahWordDocumentBlob(
       spacing: { after: 280 },
       children: [
         new TextRun({
-          text: `سورة ${cleanName} — الآية ${toArabicDigits(ayah.ayah)} · صفحة ${toArabicDigits(ayah.page)} · الجزء ${toArabicDigits(ayah.juz)}`,
+          text: `${titleText} · صفحة ${toArabicDigits(ayah.page)} · الجزء ${toArabicDigits(ayah.juz)}`,
           rightToLeft: true,
           size: 22,
           color: '667774',
@@ -377,7 +404,7 @@ export async function buildAyahWordDocumentBlob(
       },
       children: [
         new TextRun({
-          text: `﴿ ${ayah.text} ﴾`,
+          text: isRange ? ayah.text : `﴿ ${ayah.text} ﴾`,
           rightToLeft: true,
           size: 40,
           color: '0B4F4A',
@@ -385,88 +412,92 @@ export async function buildAyahWordDocumentBlob(
         }),
       ],
     }),
-    // Explanation Heading
-    new Paragraph({
-      bidirectional: true,
-      alignment: AlignmentType.RIGHT,
-      spacing: { before: 160, after: 140 },
-      border: {
-        bottom: { style: BorderStyle.SINGLE, size: 6, color: 'D4AF37', space: 6 },
-      },
-      children: [
-        new TextRun({
-          text: explanation.label,
-          rightToLeft: true,
-          bold: true,
-          size: 28,
-          color: '0B4F4A',
-          font: 'Arial',
-        }),
-      ],
-    }),
   ];
 
-  for (const para of expParagraphs) {
+  if (hasExp && explanation) {
     children.push(
       new Paragraph({
         bidirectional: true,
         alignment: AlignmentType.RIGHT,
-        spacing: { after: 140, line: 360 },
-        children: [
-          new TextRun({
-            text: para,
-            rightToLeft: true,
-            size: 24,
-            color: '1E2D2B',
-            font: 'Arial',
-          }),
-        ],
-      })
-    );
-  }
-
-  if (explanation.source?.trim()) {
-    children.push(
-      new Paragraph({
-        bidirectional: true,
-        alignment: AlignmentType.RIGHT,
-        spacing: { before: 220, after: 80 },
-        children: [
-          new TextRun({
-            text: `المصدر: ${explanation.source.trim()}`,
-            rightToLeft: true,
-            bold: true,
-            size: 20,
-            color: '4A635F',
-            font: 'Arial',
-          }),
-        ],
-      })
-    );
-  }
-
-  if (explanation.isGenerated) {
-    children.push(
-      new Paragraph({
-        bidirectional: true,
-        alignment: AlignmentType.RIGHT,
-        spacing: { before: 80, after: 120 },
-        shading: {
-          type: ShadingType.CLEAR,
-          color: 'auto',
-          fill: 'FBF4E1',
+        spacing: { before: 160, after: 140 },
+        border: {
+          bottom: { style: BorderStyle.SINGLE, size: 6, color: 'D4AF37', space: 6 },
         },
         children: [
           new TextRun({
-            text: `تنبيه: ${AI_GENERATED_LABEL}`,
+            text: explanation.label,
             rightToLeft: true,
-            size: 19,
-            color: '8C5B12',
+            bold: true,
+            size: 28,
+            color: '0B4F4A',
             font: 'Arial',
           }),
         ],
       })
     );
+
+    for (const para of expParagraphs) {
+      children.push(
+        new Paragraph({
+          bidirectional: true,
+          alignment: AlignmentType.RIGHT,
+          spacing: { after: 140, line: 360 },
+          children: [
+            new TextRun({
+              text: para,
+              rightToLeft: true,
+              size: 24,
+              color: '1E2D2B',
+              font: 'Arial',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (explanation.source?.trim()) {
+      children.push(
+        new Paragraph({
+          bidirectional: true,
+          alignment: AlignmentType.RIGHT,
+          spacing: { before: 220, after: 80 },
+          children: [
+            new TextRun({
+              text: `المصدر: ${explanation.source.trim()}`,
+              rightToLeft: true,
+              bold: true,
+              size: 20,
+              color: '4A635F',
+              font: 'Arial',
+            }),
+          ],
+        })
+      );
+    }
+
+    if (explanation.isGenerated) {
+      children.push(
+        new Paragraph({
+          bidirectional: true,
+          alignment: AlignmentType.RIGHT,
+          spacing: { before: 80, after: 120 },
+          shading: {
+            type: ShadingType.CLEAR,
+            color: 'auto',
+            fill: 'FBF4E1',
+          },
+          children: [
+            new TextRun({
+              text: `تنبيه: ${AI_GENERATED_LABEL}`,
+              rightToLeft: true,
+              size: 19,
+              color: '8C5B12',
+              font: 'Arial',
+            }),
+          ],
+        })
+      );
+    }
   }
 
   children.push(
@@ -479,7 +510,7 @@ export async function buildAyahWordDocumentBlob(
       },
       children: [
         new TextRun({
-          text: 'المحفظ الذكي · نص الآية مأخوذ من مصحف المدينة (Tanzil Uthmani)',
+          text: 'المحفظ الذكي · نص الآيات مأخوذ من مصحف المدينة (Tanzil Uthmani)',
           rightToLeft: true,
           size: 18,
           color: '7A8C89',
@@ -491,8 +522,8 @@ export async function buildAyahWordDocumentBlob(
 
   const doc = new Document({
     creator: 'المحفظ الذكي',
-    title: getShareAyahTitle(ayah),
-    description: `${explanation.label} — ${getShareAyahTitle(ayah)}`,
+    title: titleText,
+    description: hasExp && explanation ? `${explanation.label} — ${titleText}` : titleText,
     sections: [
       {
         properties: {

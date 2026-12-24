@@ -15,6 +15,7 @@ import {
   GitBranch,
   Layers,
   Loader2,
+  MapPin,
   Maximize2,
   Mic,
   Minimize2,
@@ -55,6 +56,7 @@ import {
   extractRecitableWords,
   getQcfWordKey,
   processTranscriptTokens,
+  seedMatchStateAtVerse,
   type LiveMatchState,
 } from '../lib/liveMatcher';
 import { toArabicDigits } from '../lib/tajweed';
@@ -66,11 +68,15 @@ import { MushafCustomizeDrawer } from './MushafCustomizeDrawer';
 import { AyahActionSheet, type AyahSheetTab } from './AyahActionSheet';
 import { ShareAyahModal } from './ShareAyahModal';
 import { RabtaExportModal } from './RabtaExportModal';
-import { copyVerifiedAyah } from '../lib/localQuran';
+import { copyVerifiedAyah, getVerifiedAyahFromJson } from '../lib/localQuran';
 import { getTasmiLevelMeta, getTasmiPaceMeta, useTasmiSettings } from '../lib/tasmiSettings';
 import { TasmiLevelSelector } from './TasmiLevelSelector';
 import { MicClarityMeter } from './MicClarityMeter';
-import { locateRecitedAyah } from '../lib/quranLocator';
+import {
+  locateRecitedAyah,
+  preloadQuranLocatorIndex,
+  trimOpeningRecitationTokens,
+} from '../lib/quranLocator';
 import { useQuranAudio, type QuranAudioTrack } from '../contexts/QuranAudioContext';
 import type { AppRoute } from './TopNav';
 
@@ -416,6 +422,10 @@ export function QuranFirstShell({
   const [tasmiError, setTasmiError] = useState('');
   const [matchState, setMatchState] = useState<LiveMatchState>(() => createInitialMatchState());
   const [tasmiSettingsOpen, setTasmiSettingsOpen] = useState(false);
+  const [tasmiStartOpen, setTasmiStartOpen] = useState(false);
+  const [tasmiStartSurah, setTasmiStartSurah] = useState<number>(1);
+  const [tasmiStartAyah, setTasmiStartAyah] = useState<number>(1);
+  const [tasmiStartBusy, setTasmiStartBusy] = useState(false);
   const [autoLocateMode, setAutoLocateMode] = useState(false);
   const [autoLocateStatus, setAutoLocateStatus] = useState('');
   const { tasmiLevel, setTasmiLevel, tasmiPace, setTasmiPace } = useTasmiSettings();
@@ -428,6 +438,11 @@ export function QuranFirstShell({
   const autoLocateModeRef = useRef(false);
   const locatingInFlightRef = useRef(false);
   const autoFlippingRef = useRef(false);
+  const pendingTasmiStartRef = useRef<{
+    verseKey: string;
+    page: number;
+    initialTokens: string[];
+  } | null>(null);
   const tasmiLevelRef = useRef(tasmiLevel);
   const tasmiPaceRef = useRef(tasmiPace);
   tasmiLevelRef.current = tasmiLevel;
@@ -685,11 +700,12 @@ export function QuranFirstShell({
         const interimTokens = tokenizeArabicWords(interimParts.join(' '));
         const combinedFinal = [...committedTokensRef.current, ...newFinalTokens];
 
-        // Free-Recitation Auto-Locate: detect recited verse from anywhere in the Quran and jump straight to its page
+        // Free-Recitation Auto-Locate: detect recited verse from anywhere in the Quran, jump straight to its page, keep prior ayahs visible & reveal immediately!
         if (autoLocateModeRef.current) {
-          const probeText = [...combinedFinal, ...interimTokens].join(' ').trim();
+          const allProbeTokens = [...combinedFinal, ...interimTokens];
+          const probeText = allProbeTokens.join(' ').trim();
           setInterimText(probeText);
-          if (!locatingInFlightRef.current && tokenizeArabicWords(probeText).length >= 2) {
+          if (!locatingInFlightRef.current && allProbeTokens.length >= 2) {
             locatingInFlightRef.current = true;
             setAutoLocateStatus('جارٍ تحديد الموضع من القرآن الكريم...');
             void locateRecitedAyah(probeText)
@@ -698,16 +714,52 @@ export function QuranFirstShell({
                   setAutoLocateStatus('واصل القراءة بوضوح لتحديد الآية...');
                   return;
                 }
+                const targetVerseKey = `${found.surah}:${found.ayah}`;
+                const trimmedSpoken = trimOpeningRecitationTokens(allProbeTokens);
                 autoLocateModeRef.current = false;
                 setAutoLocateMode(false);
-                setAutoLocateStatus(`تم الفتح على ${found.surahName} — آية ${toArabicDigits(found.ayah)} (ص ${toArabicDigits(found.page)})`);
+                setAutoLocateStatus(
+                  `تم الفتح على ${found.surahName} — آية ${toArabicDigits(found.ayah)} (ص ${toArabicDigits(found.page)})`
+                );
+
+                // Reset committed speech base so subsequent recognition events continue cleanly from right after the jump
+                const startPayload = {
+                  verseKey: targetVerseKey,
+                  page: found.page,
+                  initialTokens: trimmedSpoken,
+                };
                 committedTokensRef.current = [];
-                finalMatchRef.current = createInitialMatchState();
-                setMatchState(createInitialMatchState());
-                if (found.page !== pageNumber) {
+                pendingTasmiStartRef.current = startPayload;
+
+                if (found.page === pageNumber && pageWordsRef.current.length > 0) {
+                  const seeded = seedMatchStateAtVerse(pageWordsRef.current, targetVerseKey);
+                  const progressed =
+                    trimmedSpoken.length > 0
+                      ? processTranscriptTokens(seeded, pageWordsRef.current, trimmedSpoken, {
+                          allowBismillahSkip,
+                          isFinalChunk: false,
+                          level: tasmiLevelRef.current,
+                          pace: tasmiPaceRef.current,
+                        })
+                      : seeded;
+                  finalMatchRef.current = {
+                    ...seeded,
+                    wordStates: progressed.wordStates,
+                    cursor: progressed.cursor,
+                    correctCount: progressed.correctCount,
+                    lastFeedback: progressed.lastFeedback,
+                    lastProcessedTokenCount: 0,
+                    spokenTokensHistory: [],
+                    finished: progressed.finished,
+                  };
+                  setMatchState(finalMatchRef.current);
+                  pendingTasmiStartRef.current = null;
+                } else {
+                  setMatchState(createInitialMatchState());
+                  finalMatchRef.current = createInitialMatchState();
                   setPageNumber(found.page);
                 }
-                window.setTimeout(() => setAutoLocateStatus(''), 4000);
+                window.setTimeout(() => setAutoLocateStatus(''), 3500);
               })
               .catch(() => {
                 setAutoLocateStatus('تعذر تحديد الموضع مؤقتاً، أعد المحاولة.');
@@ -787,17 +839,22 @@ export function QuranFirstShell({
 
   function handleStartTasmi(autoListen = false) {
     pauseGlobalAudio();
+    void preloadQuranLocatorIndex().catch(() => undefined);
     setSelectedAyah(null);
     setRevealMode('all');
     setRecallMode('full');
     setChromeVisible(false);
     setEdgesVisible(false);
     setTasmiActive(true);
+    setTasmiStartOpen(false);
+    setTasmiStartSurah(currentSurahNumber);
+    setTasmiStartAyah(pageAyahList[0]?.ayahNumber || 1);
     setAutoLocateMode(false);
     setAutoLocateStatus('');
+    pendingTasmiStartRef.current = null;
     resetTasmiMatch();
     if (autoListen) {
-      window.setTimeout(() => startLiveListening(), 180);
+      window.setTimeout(() => startLiveListening(), 140);
     }
   }
 
@@ -808,13 +865,86 @@ export function QuranFirstShell({
       return;
     }
     pauseGlobalAudio();
+    void preloadQuranLocatorIndex().catch(() => undefined);
     setTasmiActive(true);
+    setTasmiStartOpen(false);
     setAutoLocateMode(true);
-    setAutoLocateStatus('اقرأ أي آية من القرآن الكريم وسيفتح التطبيق على موضعها تلقائياً...');
+    setAutoLocateStatus('اقرأ أي آية من القرآن الكريم وسيفتح التطبيق على موضعها فوراً...');
     if (!isListening) {
-      window.setTimeout(() => startLiveListening(), 120);
+      window.setTimeout(() => startLiveListening(), 100);
     }
   }
+
+  function handleSetTasmiStartVerse(surahNum: number, ayahNum: number, targetPage: number) {
+    const verseKey = `${surahNum}:${ayahNum}`;
+    committedTokensRef.current = [];
+    setAutoLocateMode(false);
+    setTasmiStartOpen(false);
+    setPeekAll(false);
+    setTasmiError('');
+    setAutoLocateStatus(
+      `بدء التسميع من ${surahNameMap.get(surahNum) || `سورة ${toArabicDigits(surahNum)}`} — آية ${toArabicDigits(ayahNum)}`
+    );
+    window.setTimeout(() => setAutoLocateStatus(''), 3000);
+
+    if (targetPage === pageNumber && pageWordsRef.current.length > 0) {
+      const seeded = seedMatchStateAtVerse(pageWordsRef.current, verseKey);
+      finalMatchRef.current = seeded;
+      setMatchState(seeded);
+      pendingTasmiStartRef.current = null;
+    } else {
+      pendingTasmiStartRef.current = { verseKey, page: targetPage, initialTokens: [] };
+      const fresh = createInitialMatchState();
+      finalMatchRef.current = fresh;
+      setMatchState(fresh);
+      setPageNumber(targetPage);
+    }
+  }
+
+  async function handleJumpAndStartCustomTasmi() {
+    const sNum = Math.max(1, Math.min(114, tasmiStartSurah));
+    const maxA = allSurahs.find((s) => s.number === sNum)?.numberOfAyahs || 286;
+    const aNum = Math.max(1, Math.min(maxA, tasmiStartAyah));
+    setTasmiStartBusy(true);
+    try {
+      const verified = await getVerifiedAyahFromJson(sNum, aNum);
+      handleSetTasmiStartVerse(verified.surah, verified.ayah, verified.page);
+    } catch {
+      setTasmiError('تعذر تحديد رقم الآية، تحقق من الاختيار.');
+    } finally {
+      setTasmiStartBusy(false);
+    }
+  }
+
+  // Apply pending Free Tasmi or custom-start seed immediately once the target page finishes loading
+  useEffect(() => {
+    const pending = pendingTasmiStartRef.current;
+    if (!tasmiActive || !pending || pending.page !== pageNumber || pageWords.length === 0) {
+      return;
+    }
+    const seeded = seedMatchStateAtVerse(pageWords, pending.verseKey);
+    const progressed =
+      pending.initialTokens.length > 0
+        ? processTranscriptTokens(seeded, pageWords, pending.initialTokens, {
+            allowBismillahSkip,
+            isFinalChunk: false,
+            level: tasmiLevelRef.current,
+            pace: tasmiPaceRef.current,
+          })
+        : seeded;
+    finalMatchRef.current = {
+      ...seeded,
+      wordStates: progressed.wordStates,
+      cursor: progressed.cursor,
+      correctCount: progressed.correctCount,
+      lastFeedback: progressed.lastFeedback,
+      lastProcessedTokenCount: 0,
+      spokenTokensHistory: [],
+      finished: progressed.finished,
+    };
+    setMatchState(finalMatchRef.current);
+    pendingTasmiStartRef.current = null;
+  }, [tasmiActive, pageNumber, pageWords, allowBismillahSkip]);
 
   function playCorrectionSheikhAudio(verseKey?: string) {
     if (!verseKey) return;
@@ -1716,6 +1846,103 @@ export function QuranFirstShell({
             hasGlobalAudioSession ? 'bottom-[74px]' : 'bottom-4'
           }`}
         >
+          {tasmiStartOpen && (
+            <div className="rounded-2xl bg-[var(--bg-surface)]/97 backdrop-blur-md border border-[var(--border-strong)] shadow-xl p-3 space-y-2.5 animate-fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-[var(--ink-primary)]">اختر نقطة بداية التسميع</p>
+                <button
+                  type="button"
+                  onClick={() => setTasmiStartOpen(false)}
+                  className="text-[11px] px-2 py-0.5 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                >
+                  إغلاق
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTasmiStartOpen(false);
+                    pendingTasmiStartRef.current = null;
+                    committedTokensRef.current = [];
+                    const fresh = createInitialMatchState();
+                    finalMatchRef.current = fresh;
+                    setMatchState(fresh);
+                    setAutoLocateStatus('بدء التسميع من أول الصفحة الحالية');
+                    window.setTimeout(() => setAutoLocateStatus(''), 2500);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[var(--bg-accent-soft)] text-[#1C5A3C] dark:text-[#7FD1A6] hover:opacity-90"
+                >
+                  بداية الصفحة الحالية
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTasmiStartOpen(false);
+                    if (!autoLocateMode) handleToggleAutoLocate();
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#B88E3B]/18 text-[#8C6820] dark:text-[#E8C57B] hover:opacity-90"
+                >
+                  تسميع حر تلقائي بالصوت
+                </button>
+              </div>
+
+              {pageAyahList.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[10px] font-semibold text-[var(--ink-muted)]">أو ابدأ من آية في هذه الصفحة:</p>
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                    {pageAyahList.map((a) => (
+                      <button
+                        key={`start-${a.surahNumber}:${a.ayahNumber}`}
+                        type="button"
+                        onClick={() => handleSetTasmiStartVerse(a.surahNumber, a.ayahNumber, pageNumber)}
+                        className="px-2 py-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[11px] font-medium hover:bg-[var(--bg-accent-soft)]"
+                      >
+                        آية {toArabicDigits(a.ayahNumber)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center gap-2">
+                <select
+                  value={tasmiStartSurah}
+                  onChange={(e) => {
+                    setTasmiStartSurah(Number(e.target.value));
+                    setTasmiStartAyah(1);
+                  }}
+                  aria-label="اختر سورة بداية التسميع"
+                  className="flex-1 min-w-[120px] min-h-[34px] px-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs"
+                >
+                  {allSurahs.map((s) => (
+                    <option key={s.number} value={s.number}>
+                      {toArabicDigits(s.number)}. {s.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={allSurahs.find((s) => s.number === tasmiStartSurah)?.numberOfAyahs || 286}
+                  value={tasmiStartAyah}
+                  onChange={(e) => setTasmiStartAyah(Math.max(1, Number(e.target.value) || 1))}
+                  aria-label="رقم آية بداية التسميع"
+                  className="w-16 min-h-[34px] px-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-center font-mono-num"
+                />
+                <button
+                  type="button"
+                  disabled={tasmiStartBusy}
+                  onClick={() => void handleJumpAndStartCustomTasmi()}
+                  className="min-h-[34px] px-3 rounded-lg bg-[#1C5A3C] text-white text-[11px] font-bold disabled:opacity-50"
+                >
+                  {tasmiStartBusy ? '...' : 'ابدأ من هنا'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {tasmiSettingsOpen && (
             <div className="rounded-2xl bg-[var(--bg-surface)]/97 backdrop-blur-md border border-[var(--border-strong)] shadow-xl p-3 space-y-2 animate-fade-in">
               <TasmiLevelSelector
@@ -1828,7 +2055,31 @@ export function QuranFirstShell({
               </button>
               <button
                 type="button"
-                onClick={() => setTasmiSettingsOpen((v) => !v)}
+                onClick={() => {
+                  setTasmiSettingsOpen(false);
+                  setTasmiStartOpen((v) => !v);
+                  if (!tasmiStartOpen) {
+                    setTasmiStartSurah(currentSurahNumber);
+                    setTasmiStartAyah(pageAyahList[0]?.ayahNumber || 1);
+                  }
+                }}
+                aria-label="تحديد بداية التسميع"
+                title="تحديد السورة أو الآية التي يبدأ منها التسميع"
+                className={`h-9 px-2 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition-colors ${
+                  tasmiStartOpen
+                    ? 'bg-[#1C5A3C] text-white'
+                    : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-accent-soft)]'
+                }`}
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">البداية</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTasmiStartOpen(false);
+                  setTasmiSettingsOpen((v) => !v);
+                }}
                 aria-label="مستوى التسميع والسرعة"
                 title="مستوى التسميع وسرعة القراءة"
                 className={`h-9 px-2 rounded-lg text-[10px] font-bold flex items-center justify-center transition-colors ${

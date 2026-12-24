@@ -19,6 +19,7 @@ import {
 } from '../lib/khareetatAlrabt';
 import {
   getVerifiedAyahFromJson,
+  getVerifiedAyahRangeFromJson,
   type VerifiedLocalAyah,
 } from '../lib/localQuran';
 import { tafsirHtmlToPlainText } from '../lib/sanitizeTafsir';
@@ -110,6 +111,11 @@ export function ShareAyahModal({
 }: ShareAyahModalProps) {
   const hasCurrent = Boolean(initialExplanation?.body?.trim());
 
+  const [rangeStart, setRangeStart] = useState<number>(ayahNumber);
+  const [rangeEnd, setRangeEnd] = useState<number>(ayahNumber);
+  const [surahTotalAyahs, setSurahTotalAyahs] = useState<number>(286);
+  const [includeTafsir, setIncludeTafsir] = useState<boolean>(true);
+
   const [verifiedAyah, setVerifiedAyah] = useState<VerifiedLocalAyah | null>(null);
   const [ayahLoading, setAyahLoading] = useState(false);
   const [localReady, setLocalReady] = useState(false);
@@ -129,9 +135,12 @@ export function ShareAyahModal({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  // Reset source selection when opened for a new ayah or explanation
+  // Reset source selection & range when opened for a new ayah or explanation
   useEffect(() => {
     if (!open) return;
+    setRangeStart(ayahNumber);
+    setRangeEnd(ayahNumber);
+    setIncludeTafsir(true);
     setSelectedSource(hasCurrent ? 'current' : getSavedTafsirSlug());
     setFeedback(null);
     setPreviewOpen(false);
@@ -156,14 +165,16 @@ export function ShareAyahModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  // Load verified ayah text strictly from quran-uthmani.json
+  // Load verified ayah(s) text strictly from quran-uthmani.json
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setAyahLoading(true);
-    void getVerifiedAyahFromJson(surahNumber, ayahNumber)
+    void getVerifiedAyahRangeFromJson(surahNumber, rangeStart, rangeEnd)
       .then((res) => {
-        if (!cancelled) setVerifiedAyah(res);
+        if (cancelled) return;
+        setVerifiedAyah(res);
+        if (res.surahTotalAyahs) setSurahTotalAyahs(res.surahTotalAyahs);
       })
       .catch(() => {
         if (!cancelled) setVerifiedAyah(null);
@@ -174,7 +185,7 @@ export function ShareAyahModal({
     return () => {
       cancelled = true;
     };
-  }, [open, surahNumber, ayahNumber]);
+  }, [open, surahNumber, rangeStart, rangeEnd]);
 
   // Lazy load local Khareetat Alrabt dataset so offline explanations always work
   useEffect(() => {
@@ -198,7 +209,7 @@ export function ShareAyahModal({
     let cancelled = false;
     setTafsirLoading(true);
     setTafsirError('');
-    void loadTafsirAyah(selectedSource, surahNumber, ayahNumber)
+    void loadTafsirAyah(selectedSource, surahNumber, rangeStart)
       .then((payload) => {
         if (cancelled) return;
         const plain = tafsirHtmlToPlainText(payload.text || '');
@@ -226,7 +237,7 @@ export function ShareAyahModal({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedSource, surahNumber, ayahNumber, tafsirCache]);
+  }, [open, selectedSource, surahNumber, rangeStart, tafsirCache]);
 
   const localExplanation: ShareExplanationPayload | null = useMemo(() => {
     if (!localReady) return null;
@@ -296,7 +307,7 @@ export function ShareAyahModal({
     return localExplanation;
   }, [selectedSource, initialExplanation, tafsirCache, localExplanation]);
 
-  // Clear preview whenever active explanation changes
+  // Clear preview whenever active explanation, range, or tafsir toggle changes
   useEffect(() => {
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -305,7 +316,7 @@ export function ShareAyahModal({
     }
     setPreviewOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSource, activeExplanation?.label, activeExplanation?.body, surahNumber, ayahNumber]);
+  }, [selectedSource, activeExplanation?.label, activeExplanation?.body, surahNumber, rangeStart, rangeEnd, includeTafsir]);
 
   if (!open) return null;
 
@@ -317,18 +328,34 @@ export function ShareAyahModal({
   };
 
   const isExplanationReady = Boolean(activeExplanation?.body?.trim());
-  const isImageAbridged = activeExplanation ? isExplanationAbridgedForImage(activeExplanation) : false;
+  const effectiveExplanation = includeTafsir ? activeExplanation : null;
+  const canExportRich = !includeTafsir || isExplanationReady;
+  const isImageAbridged =
+    includeTafsir && activeExplanation ? isExplanationAbridgedForImage(activeExplanation) : false;
+
+  const isMultiRange = rangeEnd > rangeStart;
+  const rangeEndMax = Math.min(surahTotalAyahs, rangeStart + 14);
 
   const ensureVerifiedAyah = async (): Promise<VerifiedLocalAyah> => {
-    if (verifiedAyah) return verifiedAyah;
-    const loaded = await getVerifiedAyahFromJson(surahNumber, ayahNumber);
+    if (
+      verifiedAyah &&
+      verifiedAyah.surah === surahNumber &&
+      verifiedAyah.ayah === rangeStart &&
+      (verifiedAyah.endAyah || verifiedAyah.ayah) === rangeEnd
+    ) {
+      return verifiedAyah;
+    }
+    const loaded =
+      rangeEnd > rangeStart
+        ? await getVerifiedAyahRangeFromJson(surahNumber, rangeStart, rangeEnd)
+        : await getVerifiedAyahFromJson(surahNumber, rangeStart);
     setVerifiedAyah(loaded);
     return loaded;
   };
 
   const handleTogglePreview = async () => {
-    if (!activeExplanation) {
-      showToast('err', 'اختر شرحاً متاحاً أولاً لمعاينة البطاقة');
+    if (includeTafsir && !activeExplanation) {
+      showToast('err', 'اختر شرحاً متاحاً أو أوقف خيار إرفاق التفسير لمعاينة البطاقة');
       return;
     }
     if (previewOpen) {
@@ -342,7 +369,7 @@ export function ShareAyahModal({
     setPreviewLoading(true);
     try {
       const ayah = await ensureVerifiedAyah();
-      const blob = await generateAyahWithExplanationCardBlob(ayah, activeExplanation);
+      const blob = await generateAyahWithExplanationCardBlob(ayah, effectiveExplanation);
       if (!blob) throw new Error('card_failed');
       const url = URL.createObjectURL(blob);
       setPreviewBlob(blob);
@@ -356,15 +383,15 @@ export function ShareAyahModal({
   };
 
   const handleShareImage = async (forceDownload = false) => {
-    if (!activeExplanation) {
-      showToast('err', 'اختر شرحاً متاحاً أولاً');
+    if (includeTafsir && !activeExplanation) {
+      showToast('err', 'اختر شرحاً متاحاً أو أوقف خيار إرفاق التفسير');
       return;
     }
     setBusyAction('image');
     try {
       const ayah = await ensureVerifiedAyah();
       const blob =
-        previewBlob || (await generateAyahWithExplanationCardBlob(ayah, activeExplanation));
+        previewBlob || (await generateAyahWithExplanationCardBlob(ayah, effectiveExplanation));
       if (!blob) throw new Error('card_failed');
       if (!previewBlob) {
         const url = URL.createObjectURL(blob);
@@ -372,18 +399,19 @@ export function ShareAyahModal({
         setPreviewUrl(url);
       }
       const filename = buildSafeShareFilename(ayah, 'png');
+      const shareText = effectiveExplanation
+        ? formatAyahAndExplanationShareText(ayah, effectiveExplanation)
+        : formatAyahOnlyShareText(ayah);
       if (forceDownload) {
         downloadBlob(blob, filename);
-        showToast('ok', 'تم تنزيل صورة الآية مع الشرح (PNG)');
-      } else {
-        const outcome = await shareOrDownloadFile(
-          blob,
-          filename,
-          getShareAyahTitle(ayah),
-          formatAyahAndExplanationShareText(ayah, activeExplanation)
+        showToast(
+          'ok',
+          effectiveExplanation ? 'تم تنزيل الصورة مع التفسير (PNG)' : 'تم تنزيل صورة الآيات (PNG)'
         );
+      } else {
+        const outcome = await shareOrDownloadFile(blob, filename, getShareAyahTitle(ayah), shareText);
         if (outcome === 'shared') showToast('ok', 'تمت مشاركة الصورة بنجاح');
-        else if (outcome === 'downloaded') showToast('ok', 'تم تنزيل صورة الآية مع الشرح (PNG)');
+        else if (outcome === 'downloaded') showToast('ok', 'تم تنزيل الصورة (PNG)');
       }
     } catch {
       showToast('err', 'تعذر إنشاء الصورة حالياً');
@@ -393,25 +421,23 @@ export function ShareAyahModal({
   };
 
   const handleShareWord = async (forceDownload = false) => {
-    if (!activeExplanation) {
-      showToast('err', 'اختر شرحاً متاحاً أولاً');
+    if (includeTafsir && !activeExplanation) {
+      showToast('err', 'اختر شرحاً متاحاً أو أوقف خيار إرفاق التفسير');
       return;
     }
     setBusyAction('word');
     try {
       const ayah = await ensureVerifiedAyah();
-      const blob = await buildAyahWordDocumentBlob(ayah, activeExplanation);
+      const blob = await buildAyahWordDocumentBlob(ayah, effectiveExplanation);
       const filename = buildSafeShareFilename(ayah, 'docx');
+      const caption = effectiveExplanation
+        ? `${getShareAyahTitle(ayah)} — ${effectiveExplanation.label}`
+        : getShareAyahTitle(ayah);
       if (forceDownload) {
         downloadBlob(blob, filename);
         showToast('ok', 'تم تنزيل ملف الوورد (.docx) بنجاح');
       } else {
-        const outcome = await shareOrDownloadFile(
-          blob,
-          filename,
-          getShareAyahTitle(ayah),
-          `${getShareAyahTitle(ayah)} — ${activeExplanation.label}`
-        );
+        const outcome = await shareOrDownloadFile(blob, filename, getShareAyahTitle(ayah), caption);
         if (outcome === 'shared') showToast('ok', 'تمت مشاركة ملف الوورد بنجاح');
         else if (outcome === 'downloaded') showToast('ok', 'تم تنزيل ملف الوورد (.docx) بنجاح');
       }
@@ -428,10 +454,10 @@ export function ShareAyahModal({
       const ayah = await ensureVerifiedAyah();
       const text = formatAyahOnlyShareText(ayah);
       const outcome = await shareOrCopyText(getShareAyahTitle(ayah), text);
-      if (outcome === 'shared') showToast('ok', 'تمت مشاركة الآية بنجاح');
-      else if (outcome === 'copied') showToast('ok', 'تم نسخ الآية فقط للمشاركة');
+      if (outcome === 'shared') showToast('ok', isMultiRange ? 'تمت مشاركة الآيات بنجاح' : 'تمت مشاركة الآية بنجاح');
+      else if (outcome === 'copied') showToast('ok', isMultiRange ? 'تم نسخ الآيات للمشاركة' : 'تم نسخ الآية للمشاركة');
     } catch {
-      showToast('err', 'تعذرت مشاركة الآية حالياً');
+      showToast('err', 'تعذرت مشاركة النص حالياً');
     } finally {
       setBusyAction(null);
     }
@@ -461,7 +487,7 @@ export function ShareAyahModal({
 
   const displayTitle = verifiedAyah
     ? getShareAyahTitle(verifiedAyah)
-    : `${surahName || `سورة ${toArabicDigits(surahNumber)}`} — الآية ${toArabicDigits(ayahNumber)}`;
+    : `${surahName || `سورة ${toArabicDigits(surahNumber)}`} — الآية ${toArabicDigits(rangeStart)}`;
 
   return (
     <div
@@ -509,16 +535,16 @@ export function ShareAyahModal({
 
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
-          {/* Verified Ayah + Explanation source selector */}
-          <div className="rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] p-3.5 space-y-2.5">
+          {/* Verified Ayah Range + Optional Explanation Controls */}
+          <div className="rounded-2xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] p-3.5 space-y-3">
             {ayahLoading && !verifiedAyah ? (
               <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)] py-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>جارٍ تحميل نص الآية الموثّق...</span>
+                <span>جارٍ تحميل نص الآيات الموثّق...</span>
               </div>
             ) : verifiedAyah ? (
-              <p className="font-quran text-lg sm:text-xl leading-loose text-center text-[var(--ink-primary)] line-clamp-3">
-                ﴿ {verifiedAyah.text} ﴾
+              <p className="font-quran text-lg sm:text-xl leading-loose text-center text-[var(--ink-primary)] max-h-32 overflow-y-auto">
+                {isMultiRange ? verifiedAyah.text : `﴿ ${verifiedAyah.text} ﴾`}
               </p>
             ) : (
               <p className="text-xs text-[var(--ink-muted)] text-center">
@@ -526,70 +552,133 @@ export function ShareAyahModal({
               </p>
             )}
 
-            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
-              <label
-                htmlFor="share-explanation-source"
-                className="block text-[11px] font-semibold text-[var(--ink-secondary)]"
-              >
-                مصدر الشرح المرفق:
-              </label>
-              <select
-                id="share-explanation-source"
-                value={selectedSource}
-                onChange={(e) => setSelectedSource(e.target.value as ShareSourceId)}
-                className="w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
-              >
-                {hasCurrent && initialExplanation && (
-                  <option value="current">
-                    الشرح المعروض حالياً: {initialExplanation.label}
-                  </option>
-                )}
-                <option value="ar-tafsir-muyassar">التفسير الميسّر</option>
-                <option value="ar-tafseer-al-saddi">تفسير السعدي</option>
-                <option value="ar-tafsir-al-tabari">تفسير الطبري</option>
-                <option value="ar-tafseer-al-qurtubi">تفسير القرطبي</option>
-                <option value="local-modern">المعنى والتدبر (جاهز محلياً)</option>
-                <option value="local-story">القصة وسياق السورة (جاهز محلياً)</option>
-                <option value="local-words">معاني المفردات (جاهز محلياً)</option>
-                <option value="local-tajweed">ملاحظات التجويد (جاهز محلياً)</option>
-              </select>
+            {/* Range Selector: 1 or more consecutive ayahs */}
+            <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--ink-secondary)]">نطاق الآيات:</span>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                  <span>من</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={surahTotalAyahs}
+                    value={rangeStart}
+                    onChange={(e) => {
+                      const nextStart = Math.max(1, Math.min(surahTotalAyahs, Number(e.target.value) || 1));
+                      setRangeStart(nextStart);
+                      setRangeEnd((prevEnd) =>
+                        prevEnd < nextStart ? nextStart : Math.min(prevEnd, Math.min(surahTotalAyahs, nextStart + 14))
+                      );
+                    }}
+                    aria-label="من آية"
+                    className="w-14 min-h-[32px] px-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] text-center font-mono-num text-[var(--ink-primary)]"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
+                  <span>إلى</span>
+                  <input
+                    type="number"
+                    min={rangeStart}
+                    max={rangeEndMax}
+                    value={rangeEnd}
+                    onChange={(e) => {
+                      const nextEnd = Math.max(rangeStart, Math.min(rangeEndMax, Number(e.target.value) || rangeStart));
+                      setRangeEnd(nextEnd);
+                    }}
+                    aria-label="إلى آية"
+                    className="w-14 min-h-[32px] px-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] text-center font-mono-num text-[var(--ink-primary)]"
+                  />
+                </label>
+                <span className="text-[11px] font-semibold text-[#1C5A3C] dark:text-[#7FD1A6]">
+                  ({toArabicDigits(rangeEnd - rangeStart + 1)} {rangeEnd > rangeStart ? 'آيات' : 'آية'})
+                </span>
+              </div>
+            </div>
 
-              {tafsirLoading && isTafsirSlug(selectedSource) && !tafsirCache[selectedSource] && (
-                <p className="text-[11px] text-[var(--ink-muted)] flex items-center gap-1.5">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>جارٍ تحميل {TAFSIR_META[selectedSource].label}...</span>
-                </p>
-              )}
-              {tafsirError && isTafsirSlug(selectedSource) && !tafsirCache[selectedSource] && (
-                <p className="text-[11px] text-[#9E5210] dark:text-[#F4C276]">{tafsirError}</p>
-              )}
-              {activeExplanation && (
-                <p className="text-[11px] text-[var(--ink-muted)] line-clamp-2 leading-relaxed">
-                  <span className="font-semibold text-[var(--ink-secondary)]">
-                    {activeExplanation.label}:
-                  </span>{' '}
-                  {activeExplanation.body}
-                </p>
-              )}
-              {activeExplanation?.isGenerated && (
-                <p className="text-[10px] text-[#9E5210] dark:text-[#F4C276] leading-relaxed">
-                  تنبيه: {AI_GENERATED_LABEL}
-                </p>
-              )}
-              {isImageAbridged && (
-                <p className="text-[10px] text-[var(--ink-muted)]">
-                  الشرح طويل: سيُختصر في الصورة لوضوح القراءة، ويُصدَّر كاملاً في ملف الوورد والنص.
-                </p>
+            {/* Toggle: With or Without Tafsir */}
+            <div className="pt-2 border-t border-[var(--border-hairline)] space-y-2">
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="text-xs font-semibold text-[var(--ink-primary)]">
+                  إرفاق التفسير / الشرح في المشاركة
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={includeTafsir}
+                  onClick={() => setIncludeTafsir((v) => !v)}
+                  className={`relative w-11 h-6 rounded-full transition-colors ${
+                    includeTafsir ? 'bg-[#1C5A3C]' : 'bg-[var(--border-strong)]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                      includeTafsir ? 'right-0.5' : 'right-[22px]'
+                    }`}
+                  />
+                </button>
+              </label>
+
+              {includeTafsir && (
+                <>
+                  <select
+                    id="share-explanation-source"
+                    value={selectedSource}
+                    onChange={(e) => setSelectedSource(e.target.value as ShareSourceId)}
+                    className="w-full min-h-[38px] px-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-emerald)]"
+                  >
+                    {hasCurrent && initialExplanation && (
+                      <option value="current">
+                        الشرح المعروض حالياً: {initialExplanation.label}
+                      </option>
+                    )}
+                    <option value="ar-tafsir-muyassar">التفسير الميسّر</option>
+                    <option value="ar-tafseer-al-saddi">تفسير السعدي</option>
+                    <option value="ar-tafsir-al-tabari">تفسير الطبري</option>
+                    <option value="ar-tafseer-al-qurtubi">تفسير القرطبي</option>
+                    <option value="local-modern">المعنى والتدبر (جاهز محلياً)</option>
+                    <option value="local-story">القصة وسياق السورة (جاهز محلياً)</option>
+                    <option value="local-words">معاني المفردات (جاهز محلياً)</option>
+                    <option value="local-tajweed">ملاحظات التجويد (جاهز محلياً)</option>
+                  </select>
+
+                  {tafsirLoading && isTafsirSlug(selectedSource) && !tafsirCache[selectedSource] && (
+                    <p className="text-[11px] text-[var(--ink-muted)] flex items-center gap-1.5">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>جارٍ تحميل {TAFSIR_META[selectedSource].label}...</span>
+                    </p>
+                  )}
+                  {tafsirError && isTafsirSlug(selectedSource) && !tafsirCache[selectedSource] && (
+                    <p className="text-[11px] text-[#9E5210] dark:text-[#F4C276]">{tafsirError}</p>
+                  )}
+                  {activeExplanation && (
+                    <p className="text-[11px] text-[var(--ink-muted)] line-clamp-2 leading-relaxed">
+                      <span className="font-semibold text-[var(--ink-secondary)]">
+                        {activeExplanation.label}:
+                      </span>{' '}
+                      {activeExplanation.body}
+                    </p>
+                  )}
+                  {activeExplanation?.isGenerated && (
+                    <p className="text-[10px] text-[#9E5210] dark:text-[#F4C276] leading-relaxed">
+                      تنبيه: {AI_GENERATED_LABEL}
+                    </p>
+                  )}
+                  {isImageAbridged && (
+                    <p className="text-[10px] text-[var(--ink-muted)]">
+                      الشرح طويل: سيُختصر في الصورة لوضوح القراءة، ويُصدَّر كاملاً في ملف الوورد والنص.
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </div>
 
           {/* 4 Main Share Options */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {/* Option 1: Image (Ayah + Explanation) */}
+            {/* Option 1: Image */}
             <button
               type="button"
-              disabled={busyAction !== null || !isExplanationReady}
+              disabled={busyAction !== null || !canExportRich}
               onClick={() => void handleShareImage(false)}
               className="group text-right p-3.5 rounded-2xl border border-[#1C5A3C]/30 bg-[var(--bg-accent-soft)]/70 hover:bg-[var(--bg-accent-soft)] transition-colors disabled:opacity-50 flex items-start gap-3"
             >
@@ -602,7 +691,9 @@ export function ShareAyahModal({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-bold text-[var(--ink-primary)]">
-                  صورة (الآية مع الشرح)
+                  {includeTafsir
+                    ? isMultiRange ? 'صورة (الآيات مع الشرح)' : 'صورة (الآية مع الشرح)'
+                    : isMultiRange ? 'صورة (الآيات فقط)' : 'صورة (الآية فقط)'}
                 </p>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-snug">
                   بطاقة PNG مصممة وموثقة للمشاركة أو الحفظ
@@ -610,10 +701,10 @@ export function ShareAyahModal({
               </div>
             </button>
 
-            {/* Option 2: Word (.docx) (Ayah + Explanation) */}
+            {/* Option 2: Word (.docx) */}
             <button
               type="button"
-              disabled={busyAction !== null || !isExplanationReady}
+              disabled={busyAction !== null || !canExportRich}
               onClick={() => void handleShareWord(false)}
               className="group text-right p-3.5 rounded-2xl border border-[#2B579A]/30 bg-[#2B579A]/8 hover:bg-[#2B579A]/14 transition-colors disabled:opacity-50 flex items-start gap-3"
             >
@@ -626,7 +717,9 @@ export function ShareAyahModal({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-bold text-[var(--ink-primary)]">
-                  وورد (الآية مع الشرح)
+                  {includeTafsir
+                    ? isMultiRange ? 'وورد (الآيات مع الشرح)' : 'وورد (الآية مع الشرح)'
+                    : isMultiRange ? 'وورد (الآيات فقط)' : 'وورد (الآية فقط)'}
                 </p>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-snug">
                   ملف DOCX منسّق بالاتجاه العربي وكامل النص
@@ -634,7 +727,7 @@ export function ShareAyahModal({
               </div>
             </button>
 
-            {/* Option 3: Ayah Only */}
+            {/* Option 3: Ayah(s) Text Only */}
             <button
               type="button"
               disabled={busyAction !== null}
@@ -649,9 +742,11 @@ export function ShareAyahModal({
                 )}
               </div>
               <div className="min-w-0">
-                <p className="text-xs font-bold text-[var(--ink-primary)]">الآية فقط</p>
+                <p className="text-xs font-bold text-[var(--ink-primary)]">
+                  {isMultiRange ? 'نص الآيات فقط' : 'الآية فقط'}
+                </p>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5 leading-snug">
-                  مشاركة أو نسخ نص الآية مع السورة والرقم
+                  مشاركة أو نسخ النص القرآني مع السورة والأرقام
                 </p>
               </div>
             </button>
@@ -684,7 +779,7 @@ export function ShareAyahModal({
             <button
               type="button"
               onClick={() => void handleTogglePreview()}
-              disabled={previewLoading || !isExplanationReady}
+              disabled={previewLoading || !canExportRich}
               className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-semibold disabled:opacity-50"
             >
               {previewLoading ? (
@@ -699,7 +794,7 @@ export function ShareAyahModal({
               <button
                 type="button"
                 onClick={() => void handleShareImage(true)}
-                disabled={busyAction !== null || !isExplanationReady}
+                disabled={busyAction !== null || !canExportRich}
                 className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-medium disabled:opacity-50"
               >
                 <Download className="w-3 h-3" />
@@ -708,7 +803,7 @@ export function ShareAyahModal({
               <button
                 type="button"
                 onClick={() => void handleShareWord(true)}
-                disabled={busyAction !== null || !isExplanationReady}
+                disabled={busyAction !== null || !canExportRich}
                 className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-medium disabled:opacity-50"
               >
                 <Download className="w-3 h-3" />

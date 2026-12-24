@@ -800,6 +800,22 @@
   animation: tour-spotlight-glow 2.2s ease-in-out infinite;
 }
 
+@keyframes mut-target-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(184, 142, 59, 0.85), 0 0 10px rgba(184, 142, 59, 0.38);
+  }
+  50% {
+    box-shadow: 0 0 0 3px rgba(184, 142, 59, 1), 0 0 18px rgba(184, 142, 59, 0.65);
+  }
+}
+
+.mut-target-highlight {
+  animation: mut-target-pulse 1.5s ease-in-out infinite;
+  border-radius: 5px;
+  position: relative;
+  z-index: 5;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .open-book-enter,
   .open-book-leaf-next,
@@ -819,7 +835,8 @@
   .promo-scene-enter,
   .promo-mini-leaf-turn,
   .promo-wave-bar,
-  .tour-spotlight-ring {
+  .tour-spotlight-ring,
+  .mut-target-highlight {
     animation: none !important;
   }
 }
